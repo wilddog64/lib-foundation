@@ -460,17 +460,17 @@ EOF
 @test "_run_command masks password and token values in soft and hard failure messages" {
   run _run_command --soft -- false --password=PASS_EQ --token TOKEN_WORD --docker-password=DOCKER_EQ --docker-password DOCKER_WORD --username alice ordinary
   [ "$status" -eq 1 ]
-  [[ "$output" == *"--password=***"* ]]
-  [[ "$output" == *"--token ***"* ]]
-  [[ "$output" == *"--docker-password=***"* ]]
-  [[ "$output" == *"--docker-password ***"* ]]
-  [[ "$output" == *"--username alice ordinary"* ]]
-  [[ "$output" != *PASS_EQ* && "$output" != *TOKEN_WORD* && "$output" != *DOCKER_EQ* && "$output" != *DOCKER_WORD* ]]
+  [[ "$output" == *"--password=***"* ]] || false
+  [[ "$output" == *"--token ***"* ]] || false
+  [[ "$output" == *"--docker-password=***"* ]] || false
+  [[ "$output" == *"--docker-password ***"* ]] || false
+  [[ "$output" == *"--username alice ordinary"* ]] || false
+  [[ "$output" != *PASS_EQ* && "$output" != *TOKEN_WORD* && "$output" != *DOCKER_EQ* && "$output" != *DOCKER_WORD* ]] || false
 
   run _run_command -- false --password HARD_SECRET --token=TOKEN_SECRET
   [ "$status" -eq 1 ]
-  [[ "$output" == *"ERROR: failed to execute false --password \*\*\* --token=\*\*\*: 1"* ]]
-  [[ "$output" != *HARD_SECRET* && "$output" != *TOKEN_SECRET* ]]
+  [[ "$output" == *"ERROR: failed to execute false --password *** --token=***: 1"* ]] || false
+  [[ "$output" != *HARD_SECRET* && "$output" != *TOKEN_SECRET* ]] || false
 }
 
 @test "_run_command masking leaves real argv intact and preserves diagnostic quoting" {
@@ -486,8 +486,8 @@ EOF
 
   run _run_command --soft -- "$stub" --password REAL_SECRET --username 'user name' 'ordinary arg'
   [ "$status" -eq 9 ]
-  [[ "$output" == *"--password ***"* ]]
-  [[ "$output" == *"--username user\\ name ordinary\\ arg"* ]]
+  [[ "$output" == *"--password ***"* ]] || false
+  [[ "$output" == *"--username user\\ name ordinary\\ arg"* ]] || false
   [ "$(cat "$argv_log")" = $'<--password>\n<REAL_SECRET>\n<--username>\n<user name>\n<ordinary arg>' ]
 }
 

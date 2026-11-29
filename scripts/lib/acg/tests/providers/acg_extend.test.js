@@ -53,7 +53,7 @@ describe('acg_extend unattended safety gates', () => {
       locator: jest.fn((selector) => ({
         first: () => ({
           isVisible: async () => visible(selector),
-          evaluate: async () => shutdownText,
+          evaluate: jest.fn(async () => shutdownText),
           click: jest.fn(async () => {}),
           textContent: async () => 'unknown',
         }),
@@ -65,7 +65,7 @@ describe('acg_extend unattended safety gates', () => {
       waitForTimeout: async () => {},
       keyboard: { press: async () => {} },
       goto: jest.fn(async () => {}),
-      evaluate: async () => ({ labels: [], dialog: false }),
+      evaluate: jest.fn(async () => ({ labels: [], dialog: false })),
     };
     return page;
   }
@@ -94,18 +94,20 @@ describe('acg_extend unattended safety gates', () => {
       shutdownText: criticalShutdownText(),
       visible: selector => selector === 'text=/Auto Shutdown/i',
     });
+    page.screenshot = jest.fn(async () => {});
+    jest.spyOn(fs.promises, 'mkdir').mockResolvedValue(undefined);
     await runFlow({ pages: () => [page] }, { K3DM_ACG_NO_GHOST_RECOVERY: '1' });
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ACG_EXTEND_NO_GHOST_RECOVERY'));
     expect(page.locator).not.toHaveBeenCalledWith('button:has-text("Delete Sandbox")');
+    expect(page.evaluate).toHaveBeenCalled();
+    expect(page.screenshot).toHaveBeenCalled();
   });
 
   test('fails closed without launching a GUI when noninteractive and CDP has no context', async () => {
-    const page = makeFlowPage();
     mockChromium.connectOverCDP.mockResolvedValue({ contexts: () => [], close: async () => {} });
     await runFlow(null, { K3DM_NONINTERACTIVE: '1' });
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ACG_EXTEND_CDP_REQUIRED'));
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ACG_EXTEND_CDP_REQUIRED: no usable CDP browser context'));
     expect(mockChromium.launchPersistentContext).not.toHaveBeenCalled();
-    expect(page.locator).not.toHaveBeenCalled();
   });
 
   test('keeps GUI fallback enabled unless K3DM_NONINTERACTIVE is exactly 1', async () => {
@@ -115,6 +117,7 @@ describe('acg_extend unattended safety gates', () => {
     mockChromium.launchPersistentContext.mockResolvedValue(context);
     jest.spyOn(fs, 'existsSync').mockReturnValue(true);
     jest.spyOn(fs, 'readdirSync').mockReturnValue(['profile']);
+    jest.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`UNEXPECTED_EXIT_${code}`); });
     process.env.K3DM_NONINTERACTIVE = '0';
     process.argv = ['node', 'acg_extend.js', 'https://app.pluralsight.com/hands-on/playground/cloud-sandboxes'];
     await extendSandbox();

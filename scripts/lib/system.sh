@@ -134,31 +134,32 @@ function _run_command_handle_failure() {
 # _run_command_masked_argv <argv...>
 # Formats argv with shell quoting while masking password and token values for diagnostics.
 function _run_command_masked_argv() {
-  local arg expect_secret=0
-  local -a masked=()
+  local arg expect_secret=0 quoted
   _RCMA_MASKED_ARGV=""
 
   for arg in "$@"; do
     if (( expect_secret )); then
-      masked+=("***")
+      _RCMA_MASKED_ARGV+=" ***"
       expect_secret=0
       continue
     fi
     case "$arg" in
       --password=*|--token=*|--docker-password=*)
-        masked+=("${arg%%=*}=***")
+        printf -v quoted '%q' "${arg%%=*}"
+        _RCMA_MASKED_ARGV+=" ${quoted}=***"
         ;;
       --password|--token|--docker-password)
-        masked+=("$arg")
+        printf -v quoted '%q' "$arg"
+        _RCMA_MASKED_ARGV+=" ${quoted}"
         expect_secret=1
         ;;
       *)
-        masked+=("$arg")
+        printf -v quoted '%q' "$arg"
+        _RCMA_MASKED_ARGV+=" ${quoted}"
         ;;
     esac
   done
-
-  printf -v _RCMA_MASKED_ARGV '%q ' "${masked[@]}"
+  _RCMA_MASKED_ARGV="${_RCMA_MASKED_ARGV# }"
 }
 
 # _run_command [--quiet] [--prefer-sudo|--require-sudo] [--probe '<subcmd>'] -- <prog> [args...]

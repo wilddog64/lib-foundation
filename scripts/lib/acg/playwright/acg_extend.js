@@ -199,7 +199,7 @@ async function extendSandbox() {
 
     if (!browserContext) {
       if (!_guiFallbackAllowed()) {
-        console.error(`ACG_EXTEND_CDP_REQUIRED: CDP browser not reachable at ${CDP_URL}; not launching a visible browser (unattended run)`);
+        console.error(`ACG_EXTEND_CDP_REQUIRED: no usable CDP browser context at ${CDP_URL}; not launching a visible browser (unattended run)`);
         process.exit(1);
       }
       if (_isFirstRun()) {
@@ -395,9 +395,8 @@ async function extendSandbox() {
     if (!clicked && remainingMins !== null && remainingMins < 15) {
       if (!_ghostRecoveryAllowed()) {
         console.error(`ACG_EXTEND_NO_GHOST_RECOVERY: extend button missing with ${remainingMins} min left; not deleting the sandbox (unattended run)`);
-        process.exit(1);
-      }
-      console.error('INFO: Extend button missing in critical window. Attempting "Ghost State" recovery (Delete/Restart)...');
+      } else {
+        console.error('INFO: Extend button missing in critical window. Attempting "Ghost State" recovery (Delete/Restart)...');
 
       // Re-navigate to listing page — Open Sandbox or other interactions may have navigated away.
       await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(
@@ -436,6 +435,7 @@ async function extendSandbox() {
           }
         }
       }
+    }
     }
 
     if (!clicked) {

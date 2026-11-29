@@ -12,7 +12,7 @@ fi
 sandbox_url="${1:?Usage: $0 <sandbox-url>}"
 shift
 
-ACG_REQUIRE_CDP=1 node "$REPO_ROOT/playwright/acg_extend.js" "$sandbox_url" "$@"
+K3DM_NONINTERACTIVE=1 node "$REPO_ROOT/playwright/acg_extend.js" "$sandbox_url" "$@"
 
 # Parse --provider from remaining args (default: aws)
 _provider="aws"
