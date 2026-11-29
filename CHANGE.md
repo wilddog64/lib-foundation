@@ -5,6 +5,7 @@
 ## [v0.5.13] — 2026-11-29
 
 ### Fixed
+- `_run_command` masks `--password`, `--token` and `--docker-password` argument values in failure messages while passing the original arguments to the command; `_args_have_sensitive_flag` also recognizes Docker password flags.
 - Unattended ACG sandbox extends fail closed when the Extend button is missing: `K3DM_ACG_NO_GHOST_RECOVERY=1` prevents Ghost State recovery from deleting and restarting the sandbox, and `K3DM_NONINTERACTIVE=1` prevents launching a visible browser when the CDP browser is unavailable. Interactive defaults are unchanged.
 
 ## [v0.5.12] — 2026-11-27
