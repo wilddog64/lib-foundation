@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [v0.5.13] — 2026-11-29
+
+### Fixed
+- `_run_command` masks `--password`, `--token` and `--docker-password` argument values in failure messages while passing the original arguments to the command; `_args_have_sensitive_flag` also recognizes Docker password flags.
+- ACG sandbox safety gates are opt-in: the caller sets `K3DM_ACG_NO_GHOST_RECOVERY=1` to prevent Ghost State recovery from deleting and restarting the sandbox, or `K3DM_NONINTERACTIVE=1` to prevent launching a visible browser when CDP is unavailable. k3d-manager v1.47.0 sets both for webhook-started Tier 2 runs. The launchd watcher is unchanged.
+
 ## [v0.5.12] — 2026-11-27
 
 ### Changed

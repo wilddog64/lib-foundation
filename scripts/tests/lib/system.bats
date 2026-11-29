@@ -457,6 +457,45 @@ EOF
   [ "$status" -eq 1 ]
 }
 
+@test "_run_command masks password and token values in soft and hard failure messages" {
+  run _run_command --soft -- false --password=PASS_EQ --token TOKEN_WORD --docker-password=DOCKER_EQ --docker-password DOCKER_WORD --username alice ordinary
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"--password=***"* ]] || false
+  [[ "$output" == *"--token ***"* ]] || false
+  [[ "$output" == *"--docker-password=***"* ]] || false
+  [[ "$output" == *"--docker-password ***"* ]] || false
+  [[ "$output" == *"--username alice ordinary"* ]] || false
+  [[ "$output" != *PASS_EQ* && "$output" != *TOKEN_WORD* && "$output" != *DOCKER_EQ* && "$output" != *DOCKER_WORD* ]] || false
+
+  run _run_command -- false --password HARD_SECRET --token=TOKEN_SECRET
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"ERROR: failed to execute false --password *** --token=***: 1"* ]] || false
+  [[ "$output" != *HARD_SECRET* && "$output" != *TOKEN_SECRET* ]] || false
+}
+
+@test "_run_command masking leaves real argv intact and preserves diagnostic quoting" {
+  local argv_log="$BATS_TEST_TMPDIR/argv.log"
+  local stub="$BATS_TEST_TMPDIR/argv-stub"
+  cat > "$stub" <<'EOF'
+#!/usr/bin/env bash
+printf '<%s>\n' "$@" > "$ARGV_LOG"
+exit 9
+EOF
+  chmod +x "$stub"
+  export ARGV_LOG="$argv_log"
+
+  run _run_command --soft -- "$stub" --password REAL_SECRET --username 'user name' 'ordinary arg'
+  [ "$status" -eq 9 ]
+  [[ "$output" == *"--password ***"* ]] || false
+  [[ "$output" == *"--username user\\ name ordinary\\ arg"* ]] || false
+  [ "$(cat "$argv_log")" = $'<--password>\n<REAL_SECRET>\n<--username>\n<user name>\n<ordinary arg>' ]
+}
+
+@test "_args_have_sensitive_flag recognizes docker password forms" {
+  _args_have_sensitive_flag --docker-password SECRET
+  _args_have_sensitive_flag --docker-password=SECRET
+}
+
 @test "_node_install_via_redhat: returns 1 when no redhat package manager present" {
   _command_exist() { return 1; }
   export -f _command_exist

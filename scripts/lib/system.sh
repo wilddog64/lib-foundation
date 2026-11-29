@@ -117,11 +117,11 @@ function _run_command_resolve_sudo() {
 function _run_command_handle_failure() {
   local prog="$1" rc="$2" quiet="$3" soft="$4"
   shift 4
-  local cmd_str=""
-  printf -v cmd_str '%q ' "$@"
+  _run_command_masked_argv "$@"
+  local cmd_str="$_RCMA_MASKED_ARGV"
   if (( quiet == 0 )); then
     printf '%s command failed (%d): ' "$prog" "$rc" >&2
-    printf '%q ' "$@" >&2
+    printf '%s' "$cmd_str" >&2
     printf '\n' >&2
   fi
   if (( soft )); then
@@ -129,6 +129,37 @@ function _run_command_handle_failure() {
   else
     _err "failed to execute ${cmd_str% }: $rc"
   fi
+}
+
+# _run_command_masked_argv <argv...>
+# Formats argv with shell quoting while masking password and token values for diagnostics.
+function _run_command_masked_argv() {
+  local arg expect_secret=0 quoted
+  _RCMA_MASKED_ARGV=""
+
+  for arg in "$@"; do
+    if (( expect_secret )); then
+      _RCMA_MASKED_ARGV+=" ***"
+      expect_secret=0
+      continue
+    fi
+    case "$arg" in
+      --password=*|--token=*|--docker-password=*)
+        printf -v quoted '%q' "${arg%%=*}"
+        _RCMA_MASKED_ARGV+=" ${quoted}=***"
+        ;;
+      --password|--token|--docker-password)
+        printf -v quoted '%q' "$arg"
+        _RCMA_MASKED_ARGV+=" ${quoted}"
+        expect_secret=1
+        ;;
+      *)
+        printf -v quoted '%q' "$arg"
+        _RCMA_MASKED_ARGV+=" ${quoted}"
+        ;;
+    esac
+  done
+  _RCMA_MASKED_ARGV="${_RCMA_MASKED_ARGV# }"
 }
 
 # _run_command [--quiet] [--prefer-sudo|--require-sudo] [--probe '<subcmd>'] -- <prog> [args...]
@@ -207,6 +238,8 @@ function _run_command() {
   return 0
 }
 
+# _args_have_sensitive_flag <argv...>
+# Returns success when argv contains a flag whose value should not be traced.
 function _args_have_sensitive_flag() {
   local arg
   local expect_secret=0
@@ -216,10 +249,10 @@ function _args_have_sensitive_flag() {
       return 0
     fi
     case "$arg" in
-      --password|--token|--username)
+      --password|--token|--username|--docker-password)
         expect_secret=1
         ;;
-      --password=*|--token=*|--username=*)
+      --password=*|--token=*|--username=*|--docker-password=*)
         return 0
         ;;
     esac

@@ -1,11 +1,140 @@
+const mockChromium = {
+  connectOverCDP: jest.fn(),
+  launchPersistentContext: jest.fn(),
+};
+jest.mock('playwright', () => ({ chromium: mockChromium }));
+const fs = require('fs');
+
 const {
+  _ghostRecoveryAllowed,
+  _guiFallbackAllowed,
   _findExtendButton,
   _isSandboxPageUrl,
   _normalizeSandboxUrl,
   _remainingMinsFromShutdown,
   _safeButtonLabels,
   _selectExtendPage,
+  extendSandbox,
 } = require('../../playwright/acg_extend');
+
+describe('acg_extend unattended safety gates', () => {
+  const originalEnv = { ...process.env };
+  const originalArgv = process.argv;
+  let errorSpy;
+
+  beforeEach(() => {
+    mockChromium.connectOverCDP.mockReset();
+    mockChromium.launchPersistentContext.mockReset();
+    errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    process.argv = originalArgv;
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    ['1', false], ['0', true], ['', true], ['true', true], [undefined, true],
+  ])('_ghostRecoveryAllowed(%s) is %s', (value, expected) => {
+    expect(_ghostRecoveryAllowed(value === undefined ? {} : { K3DM_ACG_NO_GHOST_RECOVERY: value })).toBe(expected);
+  });
+
+  test.each([
+    ['1', false], ['0', true], ['', true], ['true', true], [undefined, true],
+  ])('_guiFallbackAllowed(%s) is %s', (value, expected) => {
+    expect(_guiFallbackAllowed(value === undefined ? {} : { K3DM_NONINTERACTIVE: value })).toBe(expected);
+  });
+
+  function makeFlowPage({ shutdownText = '', visible = () => false } = {}) {
+    const page = {
+      url: () => 'https://app.pluralsight.com/hands-on/playground/cloud-sandboxes',
+      locator: jest.fn((selector) => ({
+        first: () => ({
+          isVisible: async () => visible(selector),
+          evaluate: jest.fn(async () => shutdownText),
+          click: jest.fn(async () => {}),
+          textContent: async () => 'unknown',
+        }),
+        count: async () => 0,
+      })),
+      getByText: () => ({ first: () => ({ isVisible: async () => false }) }),
+      addLocatorHandler: async () => {},
+      waitForFunction: async () => {},
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {} },
+      goto: jest.fn(async () => {}),
+      evaluate: jest.fn(async () => ({ labels: [], dialog: false })),
+    };
+    return page;
+  }
+
+  function criticalShutdownText() {
+    const shutdown = new Date(Date.now() - 5 * 60 * 1000);
+    const hours = shutdown.getHours();
+    const displayHours = hours % 12 || 12;
+    const minutes = String(shutdown.getMinutes()).padStart(2, '0');
+    return `Auto Shutdown at ${displayHours}:${minutes} ${hours < 12 ? 'AM' : 'PM'}`;
+  }
+
+  async function runFlow(context, env) {
+    delete process.env.K3DM_ACG_NO_GHOST_RECOVERY;
+    delete process.env.K3DM_NONINTERACTIVE;
+    Object.assign(process.env, env);
+    process.argv = ['node', 'acg_extend.js', 'https://app.pluralsight.com/hands-on/playground/cloud-sandboxes'];
+    const exit = jest.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`EXIT_${code}`); });
+    mockChromium.connectOverCDP.mockResolvedValue({ contexts: () => context ? [context] : [], close: async () => {} });
+    await expect(extendSandbox()).rejects.toThrow('EXIT_1');
+    return exit;
+  }
+
+  test('refuses Ghost State recovery before any destructive click when opted out', async () => {
+    const page = makeFlowPage({
+      shutdownText: criticalShutdownText(),
+      visible: selector => selector === 'text=/Auto Shutdown/i',
+    });
+    page.screenshot = jest.fn(async () => {});
+    jest.spyOn(fs.promises, 'mkdir').mockResolvedValue(undefined);
+    await runFlow({ pages: () => [page] }, { K3DM_ACG_NO_GHOST_RECOVERY: '1' });
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ACG_EXTEND_NO_GHOST_RECOVERY'));
+    expect(page.locator).not.toHaveBeenCalledWith('button:has-text("Delete Sandbox")');
+    expect(page.evaluate).toHaveBeenCalled();
+    expect(page.screenshot).toHaveBeenCalled();
+  });
+
+  test('fails closed without launching a GUI when noninteractive and CDP has no context', async () => {
+    mockChromium.connectOverCDP.mockResolvedValue({ contexts: () => [], close: async () => {} });
+    await runFlow(null, { K3DM_NONINTERACTIVE: '1' });
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('ACG_EXTEND_CDP_REQUIRED: no usable CDP browser context'));
+    expect(mockChromium.launchPersistentContext).not.toHaveBeenCalled();
+  });
+
+  test('keeps GUI fallback enabled unless K3DM_NONINTERACTIVE is exactly 1', async () => {
+    const page = makeFlowPage({ visible: selector => selector === 'text="Session extended"' });
+    const context = { pages: () => [page], close: async () => {} };
+    mockChromium.connectOverCDP.mockResolvedValue({ contexts: () => [], close: async () => {} });
+    mockChromium.launchPersistentContext.mockResolvedValue(context);
+    jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+    jest.spyOn(fs, 'readdirSync').mockReturnValue(['profile']);
+    jest.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`UNEXPECTED_EXIT_${code}`); });
+    process.env.K3DM_NONINTERACTIVE = '0';
+    process.argv = ['node', 'acg_extend.js', 'https://app.pluralsight.com/hands-on/playground/cloud-sandboxes'];
+    await extendSandbox();
+    expect(mockChromium.launchPersistentContext).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ headless: false }));
+  });
+
+  test('keeps Ghost State recovery enabled when its flag is unset', async () => {
+    const page = makeFlowPage({
+      shutdownText: criticalShutdownText(),
+      visible: selector => selector === 'text=/Auto Shutdown/i',
+    });
+    jest.spyOn(fs.promises, 'mkdir').mockResolvedValue(undefined);
+    await runFlow({ pages: () => [page] }, {});
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Attempting "Ghost State" recovery'));
+    expect(page.locator).toHaveBeenCalledWith('button:has-text("Delete Sandbox")');
+  });
+});
 
 function makePage(url) {
   return { url: jest.fn(() => url) };

@@ -19,6 +19,14 @@ const CDP_HOST = process.env.PLAYWRIGHT_CDP_HOST || '127.0.0.1';
 const CDP_PORT = process.env.PLAYWRIGHT_CDP_PORT || '9222';
 const CDP_URL = `http://${CDP_HOST}:${CDP_PORT}`;
 
+function _ghostRecoveryAllowed(env = process.env) {
+  return env.K3DM_ACG_NO_GHOST_RECOVERY !== '1';
+}
+
+function _guiFallbackAllowed(env = process.env) {
+  return env.K3DM_NONINTERACTIVE !== '1';
+}
+
 function _normalizeSandboxUrl(targetUrl) {
   if (targetUrl.includes('cloud-playground/cloud-sandboxes')) {
     return targetUrl.replace('cloud-playground/cloud-sandboxes', 'hands-on/playground/cloud-sandboxes');
@@ -190,6 +198,10 @@ async function extendSandbox() {
     }
 
     if (!browserContext) {
+      if (!_guiFallbackAllowed()) {
+        console.error(`ACG_EXTEND_CDP_REQUIRED: no usable CDP browser context at ${CDP_URL}; not launching a visible browser (unattended run)`);
+        process.exit(1);
+      }
       if (_isFirstRun()) {
         console.error(`ERROR: Auth dir is empty (${AUTH_DIR}).`);
         console.error('ERROR: Run acg_get_credentials <sandbox-url> first to bootstrap the Pluralsight session.');
@@ -381,7 +393,10 @@ async function extendSandbox() {
     // Only trigger when remainingMins is definitively known to be critical — never on null (TTL parse
     // failure alone is not a strong enough signal to perform a destructive delete/restart action)
     if (!clicked && remainingMins !== null && remainingMins < 15) {
-      console.error('INFO: Extend button missing in critical window. Attempting "Ghost State" recovery (Delete/Restart)...');
+      if (!_ghostRecoveryAllowed()) {
+        console.error(`ACG_EXTEND_NO_GHOST_RECOVERY: extend button missing with ${remainingMins} min left; not deleting the sandbox (unattended run)`);
+      } else {
+        console.error('INFO: Extend button missing in critical window. Attempting "Ghost State" recovery (Delete/Restart)...');
 
       // Re-navigate to listing page — Open Sandbox or other interactions may have navigated away.
       await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(
@@ -420,6 +435,7 @@ async function extendSandbox() {
           }
         }
       }
+    }
     }
 
     if (!clicked) {
@@ -488,10 +504,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+  _ghostRecoveryAllowed,
+  _guiFallbackAllowed,
   _findExtendButton,
   _isSandboxPageUrl,
   _normalizeSandboxUrl,
   _remainingMinsFromShutdown,
   _safeButtonLabels,
   _selectExtendPage,
+  extendSandbox,
 };
