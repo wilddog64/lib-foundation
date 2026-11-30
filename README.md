@@ -58,7 +58,7 @@ authenticated browser and never prints a credential value:
 | `ACG_SESSION_OK path=manual-login` | a human signed in interactively during this run; only reachable when `K3DM_NONINTERACTIVE` is unset **and** stdout is a TTY, so it never occurs in CI or an unattended gate |
 | `ACG_CREDENTIALS: username=… password=…` | store health only — `present`, `empty` or `absent` |
 | `ACG_CREDENTIALS_REQUIRED` | store unusable while `K3DM_ACG_REQUIRE_CREDENTIALS=1` |
-| `ACG_LOGIN_FIELDS_MISSING` | the sign-in form did not yield its email or password step; `ACG_LOGIN_DIAG` adds `step=email`, `step=password` (`password_step_unavailable`), or `step=submitted` (`login_failed`) |
+| `ACG_LOGIN_FIELDS_MISSING` | the sign-in form did not yield its email or password step; `ACG_LOGIN_DIAG` adds `step=email` or `step=password` (`login_form_unavailable`), `step=password` (`password_step_unavailable`), or `step=submitted` (`login_failed`) |
 | `ACG_LOGIN_MFA_REQUIRED` | MFA challenge detected and deliberately refused |
 | `ACG_SESSION_EXPIRED` | unauthenticated; unattended login unavailable |
 

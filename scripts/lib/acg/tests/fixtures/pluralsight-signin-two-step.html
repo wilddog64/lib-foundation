@@ -6,7 +6,7 @@
 history.replaceState({}, '', '/id');
 window.bindNode = async (...args) => window.nodeRecord(...args);
 document.querySelector('#acg').addEventListener('click', () => bindNode('banner'));
-function showPassword() { document.querySelector('#screen').innerHTML = '<form id="password-form"><input id="password" type="password" name="password" autocomplete="current-password"><button type="submit">Sign In</button></form>'; document.querySelector('#password-form').addEventListener('submit', passwordSubmit); }
+function showPassword() { const button = window.fixtureMode === 'untyped-submit' ? '<button>Sign In</button>' : '<button type="submit">Sign In</button>'; document.querySelector('#screen').innerHTML = `<form id="password-form"><input id="password" type="password" name="password" autocomplete="current-password">${button}</form>`; document.querySelector('#password-form').addEventListener('submit', passwordSubmit); }
 if (window.fixtureMode === 'password-only') showPassword();
 else document.querySelector('#screen').innerHTML = '<form id="email-form"><input id="email-address" name="email-address" autocomplete="email"><button type="submit">Continue</button></form>'; 
 document.querySelector('#sso').addEventListener('click', () => bindNode('sso'));

@@ -57,6 +57,13 @@ test('two-step sign-in submits each form and authenticates', async ({ page }) =>
   expect(records.some(entry => entry[0] === 'banner' || entry[0] === 'sso')).toBe(false);
 });
 
+test('two-step sign-in accepts an untyped submit button', async ({ page }) => {
+  await installFixture(page, 'pluralsight-signin-two-step.html');
+  await page.addInitScript(() => { window.fixtureMode = 'untyped-submit'; });
+  await expect(loginWithPage(page, 'probe@example.com', 'fixture-password')).resolves.toEqual({ ok: true, reason: 'authenticated' });
+  expect(records.filter(entry => entry[0] === 'submit').map(entry => entry[1])).toEqual(['email', 'password']);
+});
+
 test('one-step sign-in uses its form submit despite the earlier banner', async ({ page }) => {
   await installFixture(page, 'pluralsight-signin-one-step.html');
   await expect(loginWithPage(page, 'probe@example.com', 'fixture-password')).resolves.toEqual({ ok: true, reason: 'authenticated' });

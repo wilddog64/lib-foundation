@@ -85,8 +85,12 @@ async function _submitForField(page, fieldSelector) {
   const field = page.locator(fieldSelector).first();
   const form = field.locator('xpath=ancestor::form').first();
   if (await form.count()) {
-    await _robustClick(form.locator('button[type="submit"], input[type="submit"]').first());
-    return;
+    const submit = form.locator('button[type="submit"], input[type="submit"], button:not([type])')
+      .filter({ hasNotText: /a cloud guru|\bsso\b/i }).first();
+    if (await submit.count()) {
+      await _robustClick(submit);
+      return;
+    }
   }
   const submit = page.locator(SUBMIT_SELECTOR).filter({ hasNotText: /a cloud guru|\bsso\b/i }).first();
   await _robustClick(submit);
@@ -249,12 +253,12 @@ async function loginWithPage(page, username, password) {
   }
 
   await _submitForField(page, PASSWORD_SELECTOR);
-  await Promise.race([
-    page.waitForURL(url => !urlLooksSignedOut(url.toString()), { timeout: FIELD_TIMEOUT_MS }).catch(() => {}),
-    anyVisible(page, MFA_SELECTORS, FIELD_TIMEOUT_MS),
+  const postSubmit = await Promise.race([
+    page.waitForURL(url => !urlLooksSignedOut(url.toString()), { timeout: FIELD_TIMEOUT_MS }).then(() => 'navigated').catch(() => 'url_timeout'),
+    anyVisible(page, MFA_SELECTORS, FIELD_TIMEOUT_MS).then(visible => visible ? 'mfa' : 'no_mfa'),
   ]);
 
-  if (await anyVisible(page, MFA_SELECTORS, 3000)) {
+  if (postSubmit === 'mfa' || (urlLooksSignedOut(page.url()) && await anyVisible(page, MFA_SELECTORS, 3000))) {
     return { ok: false, reason: 'mfa_required' };
   }
 
