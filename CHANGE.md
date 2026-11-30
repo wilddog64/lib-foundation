@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [v0.5.14] — 2026-11-30
+
+### Fixed
+- ACG Pluralsight auto-login now handles email-then-password and password-only sign-in screens, submits within the field's form, and reports a missing second step without capturing a screenshot. `ACG_LOGIN_DIAG` includes `step=` for login form, password step, and submitted failures. Reference: `docs/bugs/2026-11-30-acg-login-two-step-identifier-first-form.md`.
+
 ## [v0.5.13] — 2026-11-29
 
 ### Fixed
