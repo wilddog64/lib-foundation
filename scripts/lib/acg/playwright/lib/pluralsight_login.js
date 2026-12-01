@@ -9,7 +9,7 @@ const SANDBOX_URL = 'https://app.pluralsight.com/hands-on/playground/cloud-sandb
 // type="text" input. CSS attribute VALUES are case-sensitive, so a lowercase [name="username"]
 // arm matches nothing -- measured live: the old selector returned count=0 while the form was
 // fully rendered and visible. Keep the " i" flag on every name/id arm.
-const EMAIL_SELECTOR = 'input[type="email"], input[name="username" i], input[name="email" i], input[id="username" i]';
+const EMAIL_SELECTOR = 'input[type="email"], input[name="username" i], input[name="email" i], input[id="username" i], input[name="email-address" i], input[id="email-address" i], input[autocomplete="email" i]';
 const PASSWORD_SELECTOR = 'input[type="password"]';
 const SUBMIT_SELECTOR = 'button[type="submit"], button:has-text("Sign in"), input[type="submit"]';
 const FIELD_TIMEOUT_MS = 15000;
@@ -49,7 +49,7 @@ async function _robustClick(locator, timeoutMs = FIELD_TIMEOUT_MS) {
 
 async function anyVisible(page, selectors, timeoutMs) {
   const checks = selectors.map((selector) =>
-    page.locator(selector).first().isVisible({ timeout: timeoutMs }).catch(() => false),
+    page.locator(selector).first().waitFor({ state: 'visible', timeout: timeoutMs }).then(() => true).catch(() => false),
   );
   if (checks.length === 0) {
     return false;
@@ -66,6 +66,34 @@ async function anyVisible(page, selectors, timeoutMs) {
       });
     }
   });
+}
+
+async function _waitForEither(page, selectors, timeoutMs) {
+  return new Promise(resolve => {
+    let pending = selectors.length;
+    selectors.forEach((selector, index) => {
+      page.locator(selector).first().waitFor({ state: 'visible', timeout: timeoutMs })
+        .then(() => resolve(index)).catch(() => {
+          pending -= 1;
+          if (pending === 0) resolve(-1);
+        });
+    });
+  });
+}
+
+async function _submitForField(page, fieldSelector) {
+  const field = page.locator(fieldSelector).first();
+  const form = field.locator('xpath=ancestor::form').first();
+  if (await form.count()) {
+    const submit = form.locator('button[type="submit"], input[type="submit"], button:not([type])')
+      .filter({ hasNotText: /a cloud guru|\bsso\b/i }).first();
+    if (await submit.count()) {
+      await _robustClick(submit);
+      return;
+    }
+  }
+  const submit = page.locator(SUBMIT_SELECTOR).filter({ hasNotText: /a cloud guru|\bsso\b/i }).first();
+  await _robustClick(submit);
 }
 
 function urlLooksSignedOut(url) {
@@ -113,7 +141,7 @@ async function fillIfVisible(page, selector, value, timeoutMs) {
   return true;
 }
 
-async function _loginDiagnostic(page, reason, screenshotAllowed, username) {
+async function _loginDiagnostic(page, reason, step, screenshotAllowed, username) {
   let screenshot = '';
   if (screenshotAllowed) {
     try {
@@ -178,7 +206,7 @@ async function _loginDiagnostic(page, reason, screenshotAllowed, username) {
     pageLooksSignedOut(page, 1000).catch(() => false),
   ]);
   const challenge = /just a moment|attention required/i.test(title) || challengeFrames > 0;
-  console.error(`ACG_LOGIN_DIAG: reason=${reason} url=${safeUrl} title="${title}" challenge=${challenge ? 'yes' : 'no'} email_matches=${emailMatches} password_matches=${passwordMatches} signed_out=${signedOut ? 'yes' : 'no'} logged_in=${loggedIn ? 'yes' : 'no'}${screenshot}`);
+  console.error(`ACG_LOGIN_DIAG: reason=${reason} step=${step} url=${safeUrl} title="${title}" challenge=${challenge ? 'yes' : 'no'} email_matches=${emailMatches} password_matches=${passwordMatches} signed_out=${signedOut ? 'yes' : 'no'} logged_in=${loggedIn ? 'yes' : 'no'}${screenshot}`);
 }
 
 async function loginWithPage(page, username, password) {
@@ -188,35 +216,60 @@ async function loginWithPage(page, username, password) {
 
   await page.goto(SIGNIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
 
-  if (!page.url().includes('/id/signin') && await pageLooksLoggedIn(page)) {
+  if (!urlLooksSignedOut(page.url()) && await pageLooksLoggedIn(page)) {
     return { ok: true, reason: 'already_logged_in' };
   }
 
-  const emailFilled = await fillIfVisible(page, EMAIL_SELECTOR, username, FIELD_TIMEOUT_MS);
-  const passwordFilled = emailFilled && await fillIfVisible(page, PASSWORD_SELECTOR, password, FIELD_TIMEOUT_MS);
-
-  if (!emailFilled || !passwordFilled) {
-    console.error(`ACG_LOGIN_FIELDS_MISSING: email=${emailFilled ? 'filled' : 'missing'} password=${passwordFilled ? 'filled' : 'missing'}`);
-    await _loginDiagnostic(page, 'login_form_unavailable', !emailFilled && !passwordFilled, username);
+  const firstField = await _waitForEither(page, [EMAIL_SELECTOR, PASSWORD_SELECTOR], FIELD_TIMEOUT_MS);
+  if (firstField < 0) {
+    console.error('ACG_LOGIN_FIELDS_MISSING: email=missing password=missing');
+    await _loginDiagnostic(page, 'login_form_unavailable', 'email', true, username);
     return { ok: false, reason: 'login_form_unavailable' };
   }
 
-  await _robustClick(page.locator(SUBMIT_SELECTOR).first());
-  await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
-  await page.waitForTimeout(2000);
+  let passwordFilled = false;
+  if (firstField === 0) {
+    const emailFilled = await fillIfVisible(page, EMAIL_SELECTOR, username, FIELD_TIMEOUT_MS);
+    if (emailFilled) {
+      passwordFilled = await fillIfVisible(page, PASSWORD_SELECTOR, password, 1500);
+      if (!passwordFilled) {
+        await _submitForField(page, EMAIL_SELECTOR);
+        passwordFilled = await fillIfVisible(page, PASSWORD_SELECTOR, password, FIELD_TIMEOUT_MS);
+        if (!passwordFilled) {
+          console.error('ACG_LOGIN_FIELDS_MISSING: email=filled password=missing');
+          await _loginDiagnostic(page, 'password_step_unavailable', 'password', false, username);
+          return { ok: false, reason: 'password_step_unavailable' };
+        }
+      }
+    }
+  } else {
+    passwordFilled = await fillIfVisible(page, PASSWORD_SELECTOR, password, FIELD_TIMEOUT_MS);
+  }
 
-  if (await anyVisible(page, MFA_SELECTORS, 3000)) {
+  if (!passwordFilled) {
+    console.error('ACG_LOGIN_FIELDS_MISSING: email=missing password=missing');
+    await _loginDiagnostic(page, 'login_form_unavailable', firstField === 0 ? 'email' : 'password', true, username);
+    return { ok: false, reason: 'login_form_unavailable' };
+  }
+
+  await _submitForField(page, PASSWORD_SELECTOR);
+  const postSubmit = await Promise.race([
+    page.waitForURL(url => !urlLooksSignedOut(url.toString()), { timeout: FIELD_TIMEOUT_MS }).then(() => 'navigated').catch(() => 'url_timeout'),
+    anyVisible(page, MFA_SELECTORS, FIELD_TIMEOUT_MS).then(visible => visible ? 'mfa' : 'no_mfa'),
+  ]);
+
+  if (postSubmit === 'mfa' || (urlLooksSignedOut(page.url()) && await anyVisible(page, MFA_SELECTORS, 3000))) {
     return { ok: false, reason: 'mfa_required' };
   }
 
   await page.goto(SANDBOX_URL, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
   await page.waitForTimeout(2000);
 
-  if (!page.url().includes('/id/signin') && await pageLooksLoggedIn(page)) {
+  if (!urlLooksSignedOut(page.url()) && await pageLooksLoggedIn(page)) {
     return { ok: true, reason: 'authenticated' };
   }
 
-  await _loginDiagnostic(page, 'login_failed', false, username);
+  await _loginDiagnostic(page, 'login_failed', 'submitted', false, username);
   return { ok: false, reason: 'login_failed' };
 }
 

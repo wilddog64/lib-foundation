@@ -5,8 +5,8 @@ const {
   SANDBOX_URL,
   EMAIL_SELECTOR,
   PASSWORD_SELECTOR,
-  SUBMIT_SELECTOR,
   SIGNED_OUT_SELECTORS,
+  SUBMIT_SELECTOR,
   urlLooksSignedOut,
 } = require('../../playwright/lib/pluralsight_login');
 const fs = require('fs');
@@ -29,11 +29,16 @@ afterEach(() => {
 });
 
 function makeLocator(visible) {
+  const childSubmit = { click: jest.fn(), evaluate: jest.fn().mockResolvedValue(undefined), waitFor: jest.fn().mockResolvedValue(undefined), count: jest.fn().mockResolvedValue(1), filter: jest.fn().mockReturnThis(), first: jest.fn().mockReturnThis() };
+  const form = { count: jest.fn().mockResolvedValue(1), locator: jest.fn(() => childSubmit), first: jest.fn().mockReturnThis() };
   return {
     click: jest.fn().mockResolvedValue(undefined),
     evaluate: jest.fn().mockResolvedValue(undefined),
     fill: jest.fn().mockResolvedValue(undefined),
     first: jest.fn().mockReturnThis(),
+    locator: jest.fn((selector) => selector === 'xpath=ancestor::form' ? form : childSubmit),
+    filter: jest.fn(() => childSubmit),
+    count: jest.fn().mockResolvedValue(Number(visible)),
     isVisible: jest.fn().mockResolvedValue(visible),
     waitFor: jest.fn(async () => {
       if (!visible) {
@@ -43,7 +48,7 @@ function makeLocator(visible) {
   };
 }
 
-function makePage({ mfaVisible = false, loggedInVisible = false, passwordVisible = true, emailVisible = true, title = 'Sign in' } = {}) {
+function makePage({ mfaVisible = false, loggedInVisible = false, passwordVisible = true, emailVisible = true, title = 'Sign in', navigateAfterSubmit = false } = {}) {
   let currentUrl = 'https://app.pluralsight.com/id/signin?token=SENTINEL';
   const locators = new Map();
 
@@ -68,6 +73,10 @@ function makePage({ mfaVisible = false, loggedInVisible = false, passwordVisible
     title: jest.fn().mockResolvedValue(title),
     screenshot: jest.fn().mockResolvedValue(Buffer.from('fake-png')),
     waitForLoadState: jest.fn().mockResolvedValue(undefined),
+    waitForURL: jest.fn(async () => {
+      if (navigateAfterSubmit) currentUrl = 'https://app.pluralsight.com/library/';
+      else throw new Error('URL did not change');
+    }),
     waitForTimeout: jest.fn().mockResolvedValue(undefined),
   };
 }
@@ -82,7 +91,7 @@ describe('pluralsight login helper', () => {
     fs.mkdirSync(home);
     const homeSpy = jest.spyOn(os, 'homedir').mockReturnValue(home);
     process.env.XDG_STATE_HOME = 'relative-state';
-    const page = makePage({ emailVisible: false });
+    const page = makePage({ emailVisible: false, passwordVisible: false });
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
     await loginWithPage(page, 'user', 'secret');
     expect(fs.existsSync(path.join(home, '.local', 'state', 'k3d-manager', 'acg-diag'))).toBe(true);
@@ -101,6 +110,45 @@ describe('pluralsight login helper', () => {
     expect(page.goto).toHaveBeenCalledTimes(1);
   });
 
+  test('navigation off /id skips the 3000 ms MFA probe', async () => {
+    const page = makePage({ navigateAfterSubmit: true });
+    page.goto.mockImplementation(async url => {
+      if (url === SANDBOX_URL) page.url.mockReturnValue(SANDBOX_URL);
+    });
+
+    await loginWithPage(page, 'user@example.com', 'secret');
+
+    const mfaWaits = page.locator.mock.calls
+      .filter(([selector]) => selector.includes('one-time-code') || selector.includes('verification code') || selector.includes('two-?factor') || selector.includes('enter the code'))
+      .flatMap(([selector]) => page.locator(selector).waitFor.mock.calls);
+    expect(mfaWaits.some(([options]) => options.timeout === 3000)).toBe(false);
+  });
+
+  test('MFA still refuses sign-in while the URL remains on /id', async () => {
+    const page = makePage({ mfaVisible: true });
+
+    await expect(loginWithPage(page, 'user@example.com', 'secret')).resolves.toEqual({ ok: false, reason: 'mfa_required' });
+  });
+
+  test.each([
+    ['email', true, false],
+    ['password', false, true],
+  ])('a %s field that vanishes after detection reports its step', async (step, emailVisible, passwordVisible) => {
+    const page = makePage({ emailVisible, passwordVisible });
+    const selector = step === 'email' ? EMAIL_SELECTOR : PASSWORD_SELECTOR;
+    const field = page.locator(selector);
+    field.waitFor = jest.fn().mockImplementationOnce(async () => {}).mockRejectedValue(new Error('field vanished'));
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(loginWithPage(page, 'user@example.com', 'secret')).resolves.toEqual({ ok: false, reason: 'login_form_unavailable' });
+
+    const diagnostics = error.mock.calls.map(([line]) => line).filter(line => line.startsWith('ACG_LOGIN_DIAG:'));
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toContain(`reason=login_form_unavailable step=${step}`);
+    expect(page.screenshot).toHaveBeenCalledTimes(1);
+    error.mockRestore();
+  });
+
   test('fillIfVisible no longer clicks the fields', async () => {
     const page = makePage({ loggedInVisible: true });
 
@@ -113,14 +161,15 @@ describe('pluralsight login helper', () => {
   });
 
   test('a field that never becomes visible returns login_form_unavailable', async () => {
-    const page = makePage({ emailVisible: false });
+    const page = makePage({ emailVisible: false, passwordVisible: false });
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
 
     await expect(loginWithPage(page, 'SENTINEL_USER', 'SENTINEL_PASSWORD')).resolves.toEqual({
       ok: false,
       reason: 'login_form_unavailable',
     });
-    expect(page.locator(SUBMIT_SELECTOR).evaluate).not.toHaveBeenCalled();
+    const missingFieldSubmit = page.locator(EMAIL_SELECTOR).locator('xpath=ancestor::form').locator('button[type="submit"], input[type="submit"]');
+    expect(missingFieldSubmit.evaluate).not.toHaveBeenCalled();
     const diag = error.mock.calls.map(call => call[0]).find(line => line.startsWith('ACG_LOGIN_DIAG:'));
     expect(diag).toContain('reason=login_form_unavailable');
     expect(diag).toContain('url=https://app.pluralsight.com/id/signin');
@@ -137,7 +186,7 @@ describe('pluralsight login helper', () => {
   test('challenge title is recorded and plain title is not flagged', async () => {
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
     for (const [title, challenge] of [['Just a moment...', 'yes'], ['Sign in', 'no']]) {
-      const page = makePage({ emailVisible: false, title });
+      const page = makePage({ emailVisible: false, passwordVisible: false, title });
       await loginWithPage(page, 'user@example.com', 'secret');
       const lines = error.mock.calls.map(call => call[0]).filter(text => text.startsWith('ACG_LOGIN_DIAG:'));
       const line = lines[lines.length - 1];
@@ -147,7 +196,7 @@ describe('pluralsight login helper', () => {
   });
 
   test('challenge iframe alone flags a plain title', async () => {
-    const page = makePage({ emailVisible: false });
+    const page = makePage({ emailVisible: false, passwordVisible: false });
     page.locator.mockImplementation(selector => {
       const loc = makeLocator(false);
       loc.count = jest.fn().mockResolvedValue(selector.includes('challenges.cloudflare.com') ? 1 : 0);
@@ -161,7 +210,7 @@ describe('pluralsight login helper', () => {
 
   test('title is safely redacted, quoted, single-line, and limited to 80 characters', async () => {
     const title = 'x "SENTINEL_USER"\n\x1b[31m screenshot=/etc/passwd' + 'z'.repeat(100);
-    const page = makePage({ emailVisible: false, title });
+    const page = makePage({ emailVisible: false, passwordVisible: false, title });
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
     await loginWithPage(page, 'SENTINEL_USER', 'secret');
     const line = error.mock.calls.map(call => call[0]).find(item => item.startsWith('ACG_LOGIN_DIAG:'));
@@ -200,8 +249,9 @@ describe('pluralsight login helper', () => {
   test('email filled and password missing emits no screenshot path', async () => {
     const page = makePage({ passwordVisible: false });
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
-    await loginWithPage(page, 'user', 'secret');
+    await expect(loginWithPage(page, 'user', 'secret')).resolves.toEqual({ ok: false, reason: 'password_step_unavailable' });
     const line = error.mock.calls.map(call => call[0]).find(item => item.startsWith('ACG_LOGIN_DIAG:'));
+    expect(line).toContain('reason=password_step_unavailable step=password');
     expect(line).toContain('email_matches=1');
     expect(line).not.toContain('screenshot=');
     expect(page.screenshot).not.toHaveBeenCalled();
@@ -224,7 +274,7 @@ describe('pluralsight login helper', () => {
   });
 
   test('screenshot failure does not change login result or throw', async () => {
-    const page = makePage({ emailVisible: false });
+    const page = makePage({ emailVisible: false, passwordVisible: false });
     page.screenshot.mockRejectedValue(new Error('screenshot unavailable'));
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
     await expect(loginWithPage(page, 'user', 'secret')).resolves.toEqual({ ok: false, reason: 'login_form_unavailable' });
@@ -241,7 +291,7 @@ describe('pluralsight login helper', () => {
   });
 
   test('screenshot retention keeps at most five diagnostic images', async () => {
-    const page = makePage({ emailVisible: false });
+    const page = makePage({ emailVisible: false, passwordVisible: false });
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
     const reported = [];
     for (let i = 0; i < 7; i += 1) {
@@ -265,8 +315,15 @@ describe('pluralsight login helper', () => {
 
     await loginWithPage(page, 'user@example.com', 'secret');
 
-    expect(page.locator(SUBMIT_SELECTOR).evaluate).toHaveBeenCalled();
-    expect(page.locator(SUBMIT_SELECTOR).click).not.toHaveBeenCalled();
+    const submitSelector = 'button[type="submit"], input[type="submit"], button:not([type])';
+    const field = page.locator(PASSWORD_SELECTOR);
+    const form = field.locator.mock.results[0].value;
+    const submit = form.locator.mock.results[0].value;
+    expect(submit.evaluate).toHaveBeenCalled();
+    expect(submit.click).not.toHaveBeenCalled();
+    expect(page.locator).not.toHaveBeenCalledWith(SUBMIT_SELECTOR);
+    expect(field.locator).toHaveBeenCalledWith('xpath=ancestor::form');
+    expect(form.locator).toHaveBeenCalledWith(submitSelector);
   });
 
   test('the submit wait carries an explicit timeout, not Playwright default', async () => {
@@ -274,7 +331,8 @@ describe('pluralsight login helper', () => {
 
     await loginWithPage(page, 'user@example.com', 'secret');
 
-    expect(page.locator(SUBMIT_SELECTOR).waitFor).toHaveBeenCalledWith(
+    const submit = page.locator(PASSWORD_SELECTOR).locator('xpath=ancestor::form').locator('button[type="submit"], input[type="submit"]');
+    expect(submit.waitFor).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'visible', timeout: expect.any(Number) }),
     );
   });
@@ -305,7 +363,9 @@ function makeSlowRenderPage({ loggedInVisibleFromAttempt = 1 } = {}) {
       if (!locators.has(selector)) {
         locators.set(selector, {
           first: jest.fn().mockReturnThis(),
-          isVisible: jest.fn(async () => !isSignedOutSelector && isLoggedInSelector && renderAttempt >= loggedInVisibleFromAttempt),
+          waitFor: jest.fn(async () => {
+            if (isSignedOutSelector || !isLoggedInSelector || renderAttempt < loggedInVisibleFromAttempt) throw new Error('not visible');
+          }),
         });
       }
       return locators.get(selector);
@@ -338,6 +398,12 @@ describe('EMAIL_SELECTOR case sensitivity', () => {
     expect(attrArms.length).toBeGreaterThan(0);
     for (const arm of attrArms) {
       expect(arm).toMatch(/ i\]$/);
+    }
+  });
+
+  test('keeps all seven supported email selector arms', () => {
+    for (const arm of ['input[type="email"]', 'input[name="username" i]', 'input[name="email" i]', 'input[id="username" i]', 'input[name="email-address" i]', 'input[id="email-address" i]', 'input[autocomplete="email" i]']) {
+      expect(EMAIL_SELECTOR).toContain(arm);
     }
   });
 });

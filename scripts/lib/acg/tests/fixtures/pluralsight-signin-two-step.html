@@ -1,0 +1,19 @@
+<!doctype html><html><head><title>Sign-in - Pluralsight</title></head><body>
+<button id="acg">Sign in using your A Cloud Guru credentials instead</button>
+<div id="screen"></div>
+<button id="sso">Sign in with SSO</button>
+<script>
+history.replaceState({}, '', '/id');
+window.bindNode = async (...args) => window.nodeRecord(...args);
+document.querySelector('#acg').addEventListener('click', () => bindNode('banner'));
+function showPassword() { const button = window.fixtureMode === 'untyped-submit' ? '<button>Sign In</button>' : '<button type="submit">Sign In</button>'; document.querySelector('#screen').innerHTML = `<form id="password-form"><input id="password" type="password" name="password" autocomplete="current-password">${button}</form>`; document.querySelector('#password-form').addEventListener('submit', passwordSubmit); }
+if (window.fixtureMode === 'password-only') showPassword();
+else document.querySelector('#screen').innerHTML = '<form id="email-form"><input id="email-address" name="email-address" autocomplete="email"><button type="submit">Continue</button></form>'; 
+document.querySelector('#sso').addEventListener('click', () => bindNode('sso'));
+const emailForm = document.querySelector('#email-form');
+if (emailForm) emailForm.addEventListener('submit', event => {
+  event.preventDefault(); bindNode('submit', 'email');
+  if (window.fixtureMode !== 'missing-password') showPassword();
+});
+function passwordSubmit(event) { event.preventDefault(); bindNode('submit', 'password'); if (window.fixtureMode === 'mfa') { document.querySelector('#screen').innerHTML = '<input autocomplete="one-time-code">'; return; } setTimeout(() => location.assign('/library/'), 30); }
+</script></body></html>

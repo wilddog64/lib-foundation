@@ -1,0 +1,11 @@
+<!doctype html><html><head><title>Sign-in - Pluralsight</title></head><body>
+<button id="acg">Sign in using your A Cloud Guru credentials instead</button>
+<form id="search"><button type="submit">Search</button></form>
+<form id="login"><input type="email" name="email"><input type="password" name="password"><button type="submit">Sign In</button></form>
+<button id="sso">Sign in with SSO</button>
+<script>
+history.replaceState({}, '', '/id'); window.bindNode = async (...args) => window.nodeRecord(...args);
+document.querySelector('#acg').onclick = () => bindNode('banner'); document.querySelector('#sso').onclick = () => bindNode('sso');
+document.querySelector('#search').addEventListener('submit', event => { event.preventDefault(); bindNode('submit', 'search'); });
+document.querySelector('#login').addEventListener('submit', event => { event.preventDefault(); bindNode('submit', 'one-step'); setTimeout(() => location.assign('/library/'), 30); });
+</script></body></html>
