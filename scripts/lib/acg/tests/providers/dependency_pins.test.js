@@ -8,13 +8,13 @@ const lock = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '..', '..', 'package-lock.json'), 'utf8')
 );
 
-test('overrides cross-spawn to a fixed version', () => {
+test('overrides cross-spawn to the patched ^7.1.1 range', () => {
   expect(pkg.name).toBe('lib-foundation-acg');
   expect(lock.name).toBe('lib-foundation-acg');
   expect(pkg.overrides?.['cross-spawn']).toBe('^7.1.1');
 });
 
-test('every resolved cross-spawn entry is fixed and matches its package metadata', () => {
+test('every resolved cross-spawn entry is a patched version (>= 7.1.1) matching its package metadata', () => {
   expect(pkg.name).toBe('lib-foundation-acg');
   expect(lock.name).toBe('lib-foundation-acg');
 
