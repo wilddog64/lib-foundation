@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [v0.5.15] — 2026-12-05
+
+### Security
+- ACG tooling overrides transitive `cross-spawn` to `^7.1.1` (7.1.2), clearing GHSA-ghv9-86vm-4v8m (critical) and GHSA-m6qr-m48x-3xhh / GHSA-w3gc-668g-rf8f (high), all Windows-only. `glob` stays at 7.2.3 (moderate GHSA-c6wh-w8c3-cv3g accepted because glob 14 breaks `jest --coverage` under jest 29).
+
 ## [v0.5.14] — 2026-11-30
 
 ### Fixed
