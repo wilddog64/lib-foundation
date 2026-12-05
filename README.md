@@ -191,16 +191,17 @@ shellcheck scripts/lib/core.sh scripts/lib/system.sh
 
 | Version | Date | Highlights |
 |---|---|---|
+| [v0.5.15](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.15) | 2026-12-05 | ACG tooling overrides transitive `cross-spawn` to `^7.1.1` (7.1.2): clears GHSA-ghv9-86vm-4v8m (critical) and GHSA-m6qr-m48x-3xhh / GHSA-w3gc-668g-rf8f (high), all Windows-only; guard test `dependency_pins.test.js` |
 | [v0.5.14](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.14) | 2026-11-30 | ACG Pluralsight auto-login handles email-then-password and password-only sign-in screens, submits within the field's form (untyped submit buttons, formless fallback), reports a missing password step without a screenshot; `ACG_LOGIN_DIAG` adds `step=` |
 | [v0.5.13](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.13) | 2026-11-29 | `_run_command` masks `--password`, `--token` and `--docker-password` values in failure messages; ACG Ghost State recovery and visible-browser launch are opt-out via `K3DM_ACG_NO_GHOST_RECOVERY=1` / `K3DM_NONINTERACTIVE=1` |
 | [v0.5.12](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.12) | 2026-11-27 | ACG sandbox SSH hosts live in `~/.ssh/k3dm-sandbox.conf` (Include required before any Host block); teardown removes the sandbox aliases |
 | [v0.5.11](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.11) | 2026-11-26 | `_install_tailscale_app` installs the Tailscale Standalone cask on macOS and refuses conflicting installs |
-| [v0.5.10](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.10) | 2026-11-24 | `_istioctl_client_version` uses `version --remote=false`, so the pin check cannot hang on an unreachable cluster |
 
 <details><summary>Older releases</summary>
 
 | Version | Date | Highlights |
 |---|---|---|
+| [v0.5.10](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.10) | 2026-11-24 | `_istioctl_client_version` uses `version --remote=false`, so the pin check cannot hang on an unreachable cluster |
 | [v0.5.9](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.9) | 2026-11-23 | `_install_istioctl` split into five `_istioctl_*` helpers to pass the agent audit's `if` limit; behaviour unchanged (17-test characterization suite) |
 | [v0.5.8](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.8) | 2026-11-23 | `_install_istioctl` pins istioctl 1.31.4 from the GitHub release archive verified by pinned SHA-256, instead of Istio's `master` download script; other minors refused with a one-line fix |
 | [v0.5.7](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.7) | 2026-11-18 | `_run_parallel_worker` and `_foundation_vcluster_lock` claim locks with `noclobber` files instead of `mkdir` (uutils `mkdir` on ubuntu-26.04 let two callers both win); `run_parallel.bats` flake fixes |

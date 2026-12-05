@@ -2,6 +2,7 @@
 
 | Version | Date | Highlights |
 |---|---|---|
+| [v0.5.15](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.15) | 2026-12-05 | ACG tooling overrides transitive `cross-spawn` to `^7.1.1` (7.1.2): clears GHSA-ghv9-86vm-4v8m (critical) and GHSA-m6qr-m48x-3xhh / GHSA-w3gc-668g-rf8f (high), all Windows-only; guard test `dependency_pins.test.js` |
 | [v0.5.14](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.14) | 2026-11-30 | ACG Pluralsight auto-login handles email-then-password and password-only sign-in screens, submits within the field's form (untyped submit buttons, formless fallback), reports a missing password step without a screenshot; `ACG_LOGIN_DIAG` adds `step=` |
 | [v0.5.13](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.13) | 2026-11-29 | `_run_command` masks `--password`, `--token` and `--docker-password` values in failure messages; ACG Ghost State recovery and visible-browser launch are opt-out via `K3DM_ACG_NO_GHOST_RECOVERY=1` / `K3DM_NONINTERACTIVE=1` |
 | [v0.5.12](https://github.com/wilddog64/lib-foundation/releases/tag/v0.5.12) | 2026-11-27 | ACG sandbox SSH hosts live in `~/.ssh/k3dm-sandbox.conf` (Include required before any Host block); teardown removes the sandbox aliases |
