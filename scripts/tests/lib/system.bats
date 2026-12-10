@@ -52,6 +52,190 @@ EOF
   _promtool_pinned_sha256() { printf '%s\n' "$PROMTOOL_FIXTURE_SHA"; }
 }
 
+rust_tools_fixture() {
+  export SYSTEM_LIB
+  export HOME="${BATS_TEST_TMPDIR}/home" CARGO_HOME="${BATS_TEST_TMPDIR}/cargo" RUSTUP_HOME="${BATS_TEST_TMPDIR}/rustup"
+  export CARGO_DENY_INSTALL_DIR="${BATS_TEST_TMPDIR}/local/bin" TOOL_STUB_BIN="${BATS_TEST_TMPDIR}/tool-bin"
+  export TOOL_FIXTURE="${BATS_TEST_TMPDIR}/fixture" TOOL_CURL_LOG="${BATS_TEST_TMPDIR}/curl.log"
+  export TOOL_WORK_LOG="${BATS_TEST_TMPDIR}/work.log" TOOL_SUDO_LOG="${BATS_TEST_TMPDIR}/sudo.log"
+  export TOOL_REAL_MKTEMP="$(command -v mktemp)"
+  [[ "$HOME" == "$BATS_TEST_TMPDIR"/* ]] || return 1
+  [[ "$CARGO_HOME" == "$BATS_TEST_TMPDIR"/* ]] || return 1
+  [[ "$RUSTUP_HOME" == "$BATS_TEST_TMPDIR"/* ]] || return 1
+  [[ "$CARGO_DENY_INSTALL_DIR" == "$BATS_TEST_TMPDIR"/* ]] || return 1
+  mkdir -p "$HOME" "$CARGO_HOME" "$RUSTUP_HOME" "$TOOL_STUB_BIN" "$TOOL_FIXTURE"
+  cat > "$TOOL_FIXTURE/rustup-init" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*|$CARGO_HOME" > "$TOOL_FIXTURE/init.log"
+if [[ "${FIXTURE_INIT_RC:-0}" != 0 ]]; then exit "$FIXTURE_INIT_RC"; fi
+mkdir -p "$CARGO_HOME/bin"
+cat > "$CARGO_HOME/bin/rustup" <<'RUSTUP'
+#!/usr/bin/env bash
+if [[ "$1" == --version ]]; then printf 'rustup %s (fixture 2026-12-10)\n' "${FIXTURE_RUSTUP_VERSION:-1.29.3}"; exit 0; fi
+printf '%s\n' "$*" >> "$TOOL_FIXTURE/rustup.log"
+if [[ "$*" == 'set auto-self-update disable' ]]; then mkdir -p "$RUSTUP_HOME"; printf 'auto_self_update = "disable"\n' > "$RUSTUP_HOME/settings.toml"; exit "${FIXTURE_RUSTUP_SET_RC:-0}"; fi
+RUSTUP
+chmod 0755 "$CARGO_HOME/bin/rustup"
+STUB
+  chmod 0755 "$TOOL_FIXTURE/rustup-init"
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$TOOL_FIXTURE/rustup-init" | awk '{print $1}' > "$TOOL_FIXTURE/rustup.sha"
+  else sha256sum "$TOOL_FIXTURE/rustup-init" | awk '{print $1}' > "$TOOL_FIXTURE/rustup.sha"; fi
+  cat > "$TOOL_STUB_BIN/curl" <<'STUB'
+#!/usr/bin/env bash
+out=""; previous=""; endopts=0
+while [[ $# -gt 0 ]]; do
+  arg="$1"; shift
+  if [[ "$endopts" -eq 0 && "$arg" == -- ]]; then endopts=1; continue; fi
+  if [[ "$endopts" -eq 0 && "$arg" == -o ]]; then out="$1"; shift; continue; fi
+  if [[ "$arg" == http* ]]; then printf '%s\n' "$arg" >> "$TOOL_CURL_LOG"; fi
+done
+[[ "${FIXTURE_CURL_FAIL:-0}" == 1 ]] && exit 22
+  if [[ "$out" == */rustup-init ]]; then cp "$TOOL_FIXTURE/rustup-init" "$out"; else cp "$TOOL_FIXTURE/${arg##*/}" "$out"; fi
+STUB
+  cat > "$TOOL_STUB_BIN/uname" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == -s ]]; then printf '%s\n' "${FIXTURE_UNAME_S:-Darwin}"; else printf '%s\n' "${FIXTURE_UNAME_M:-arm64}"; fi
+STUB
+  cat > "$TOOL_STUB_BIN/mktemp" <<'STUB'
+#!/usr/bin/env bash
+path="$("$TOOL_REAL_MKTEMP" "$@")" || exit $?
+printf '%s\n' "$path" >> "$TOOL_WORK_LOG"
+printf '%s\n' "$path"
+STUB
+  cat > "$TOOL_STUB_BIN/sudo" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TOOL_SUDO_LOG"
+exit 99
+STUB
+  chmod 0755 "$TOOL_STUB_BIN/curl" "$TOOL_STUB_BIN/uname" "$TOOL_STUB_BIN/mktemp" "$TOOL_STUB_BIN/sudo"
+  PATH="$TOOL_STUB_BIN:$PATH"; export PATH
+  [ "$(command -v curl)" = "$TOOL_STUB_BIN/curl" ]
+  [ "$(command -v uname)" = "$TOOL_STUB_BIN/uname" ]
+  [ "$(command -v mktemp)" = "$TOOL_STUB_BIN/mktemp" ]
+  for deny_target in aarch64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+    mkdir -p "$TOOL_FIXTURE/cargo-deny-0.22.3-$deny_target"
+    printf '#!/usr/bin/env bash\nif [[ "$1" == --version ]]; then printf "cargo-deny 0.22.3\\n"; fi\n' > "$TOOL_FIXTURE/cargo-deny-0.22.3-$deny_target/cargo-deny"
+    chmod 0755 "$TOOL_FIXTURE/cargo-deny-0.22.3-$deny_target/cargo-deny"
+    deny_archive="cargo-deny-0.22.3-$deny_target.tar.gz"
+    tar -czf "$TOOL_FIXTURE/$deny_archive" -C "$TOOL_FIXTURE" "cargo-deny-0.22.3-$deny_target"
+    if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$TOOL_FIXTURE/$deny_archive" | awk '{print $1}' > "$TOOL_FIXTURE/$deny_target.sha"
+    else sha256sum "$TOOL_FIXTURE/$deny_archive" | awk '{print $1}' > "$TOOL_FIXTURE/$deny_target.sha"; fi
+    if [[ "$deny_target" == aarch64-apple-darwin ]]; then export TOOL_DENY_SHA="$(cat "$TOOL_FIXTURE/$deny_target.sha")"; fi
+  done
+  _rustup_pinned_sha256() { [[ "$1" == 1.29.3 ]] || return 1; cat "$TOOL_FIXTURE/rustup.sha"; }
+  _cargo_deny_pinned_sha256() { [[ "$1" == 0.22.3 ]] || return 1; cat "$TOOL_FIXTURE/$2.sha"; }
+}
+
+tool_workdirs_gone() {
+  [ -s "$TOOL_WORK_LOG" ] || return 1
+  while IFS= read -r work_path; do [ ! -e "$work_path" ] || return 1; done < "$TOOL_WORK_LOG"
+}
+
+@test "_rustup_pinned_sha256 returns the four pinned checksums" {
+  [ "$(_rustup_pinned_sha256 1.29.3 aarch64-apple-darwin)" = 63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f ]
+  [ "$(_rustup_pinned_sha256 1.29.3 x86_64-apple-darwin)" = bc107f1fb0228de7fa32413c89c1b305cea9cd256e94b01150cd054128145429 ]
+  [ "$(_rustup_pinned_sha256 1.29.3 x86_64-unknown-linux-gnu)" = b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ]
+  [ "$(_rustup_pinned_sha256 1.29.3 aarch64-unknown-linux-gnu)" = 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ]
+  run _rustup_pinned_sha256 9.9.9 aarch64-apple-darwin; [ "$status" -eq 1 ]
+  run _rustup_pinned_sha256 1.29.3 x86_64-pc-windows-msvc; [ "$status" -eq 1 ]
+}
+
+@test "_install_rustup verifies, runs the installer with fixed flags, disables self-update, and skips when current" {
+  rust_tools_fixture
+  run _install_rustup
+  [ "$status" -eq 0 ]
+  [ "$(cat "$TOOL_FIXTURE/init.log")" = "-y --no-modify-path --profile minimal --default-toolchain none|$CARGO_HOME" ]
+  grep -Fq 'set auto-self-update disable' "$TOOL_FIXTURE/rustup.log"
+  [ -s "$TOOL_WORK_LOG" ]
+  : > "$TOOL_WORK_LOG"
+  : > "$TOOL_CURL_LOG"
+  run _install_rustup
+  [ "$status" -eq 0 ]
+  [ ! -s "$TOOL_CURL_LOG" ]
+  [ ! -s "$TOOL_WORK_LOG" ]
+  [ ! -s "$TOOL_SUDO_LOG" ]
+  for rcfile in .zshrc .zprofile .zshenv .bashrc .profile; do [ ! -e "$HOME/$rcfile" ]; done
+  for old in 1.28.0 1.29.30; do
+    printf '#!/usr/bin/env bash\nprintf "rustup %s (fixture)\\n"\n' "$old" > "$CARGO_HOME/bin/rustup"
+    chmod 0755 "$CARGO_HOME/bin/rustup"; : > "$TOOL_CURL_LOG"; : > "$TOOL_WORK_LOG"
+    run _install_rustup; [ "$status" -eq 0 ]; [ "$(wc -l < "$TOOL_CURL_LOG")" -eq 1 ]; tool_workdirs_gone
+  done
+  cat > "$CARGO_HOME/bin/rustup" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == --version ]]; then printf 'rustup 1.29.3 (fixture)\n'; else printf '%s\n' "$*" >> "$TOOL_FIXTURE/rustup.log"; fi
+STUB
+  chmod 0755 "$CARGO_HOME/bin/rustup"; rm -f "$RUSTUP_HOME/settings.toml"; : > "$TOOL_CURL_LOG"
+  : > "$TOOL_FIXTURE/rustup.log"
+  run _install_rustup; [ "$status" -eq 0 ]; [ ! -s "$TOOL_CURL_LOG" ]; [ "$(cat "$TOOL_FIXTURE/rustup.log")" = 'set auto-self-update disable' ]
+}
+
+@test "_install_rustup maps the four platforms" {
+  rust_tools_fixture
+  for mapping in 'Darwin arm64 aarch64-apple-darwin' 'Darwin x86_64 x86_64-apple-darwin' 'Linux x86_64 x86_64-unknown-linux-gnu' 'Linux aarch64 aarch64-unknown-linux-gnu'; do
+    set -- $mapping; export FIXTURE_UNAME_S="$1" FIXTURE_UNAME_M="$2" CARGO_HOME="$BATS_TEST_TMPDIR/cargo-$2-$1" RUSTUP_HOME="$BATS_TEST_TMPDIR/rustup-$2-$1"; mkdir -p "$CARGO_HOME" "$RUSTUP_HOME"; : > "$TOOL_CURL_LOG"; : > "$TOOL_WORK_LOG"
+    run _install_rustup; [ "$status" -eq 0 ]; grep -Fq "/$3/rustup-init" "$TOOL_CURL_LOG"
+  done
+  rm -f "$CARGO_HOME/bin/rustup"; export FIXTURE_UNAME_S=FreeBSD; run _install_rustup; [ "$status" -eq 1 ]
+}
+
+@test "_install_rustup refuses a checksum mismatch without running anything" {
+  rust_tools_fixture; _rustup_pinned_sha256() { printf wrong; }
+  run _install_rustup; [ "$status" -eq 1 ]; [[ "$output" == *'checksum mismatch'* ]] || false
+  [ ! -e "$CARGO_HOME/bin/rustup" ]; [ ! -e "$TOOL_FIXTURE/init.log" ]; tool_workdirs_gone
+}
+
+@test "_install_rustup fails cleanly on installer, download, pin and self-update failures" {
+  rust_tools_fixture; export FIXTURE_INIT_RC=7
+  run _install_rustup; [ "$status" -eq 1 ]; tool_workdirs_gone
+  unset FIXTURE_INIT_RC; : > "$TOOL_WORK_LOG"; export FIXTURE_CURL_FAIL=1
+  run env FIXTURE_CURL_FAIL=1 bash -c 'set -e; source "$SYSTEM_LIB"; if _install_rustup; then exit 77; else echo caller-survived; fi'
+  [ "$status" -eq 0 ]; [[ "$output" == *caller-survived* ]] || false; tool_workdirs_gone; [ ! -e "$CARGO_HOME/bin" ]
+  unset FIXTURE_CURL_FAIL; : > "$TOOL_CURL_LOG"; export RUSTUP_VERSION=9.9.9; run _install_rustup; [ "$status" -eq 1 ]; unset RUSTUP_VERSION; [ ! -s "$TOOL_CURL_LOG" ]
+  rm -rf "$CARGO_HOME" "$RUSTUP_HOME"; mkdir -p "$CARGO_HOME" "$RUSTUP_HOME"; export FIXTURE_RUSTUP_SET_RC=1
+  run _install_rustup; [ "$status" -eq 1 ]; tool_workdirs_gone
+}
+
+@test "_cargo_deny_pinned_sha256 returns the three pinned checksums" {
+  [ "$(_cargo_deny_pinned_sha256 0.22.3 aarch64-apple-darwin)" = be9bf38764d7b87998a27cd1897e507161bd6ac18fca12609cb292b6853ba4c9 ]
+  [ "$(_cargo_deny_pinned_sha256 0.22.3 x86_64-unknown-linux-musl)" = f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c ]
+  [ "$(_cargo_deny_pinned_sha256 0.22.3 aarch64-unknown-linux-musl)" = 7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d ]
+  run _cargo_deny_pinned_sha256 0.22.3 x86_64-apple-darwin; [ "$status" -eq 1 ]
+  run _cargo_deny_pinned_sha256 9.9.9 aarch64-apple-darwin; [ "$status" -eq 1 ]
+}
+
+@test "_install_cargo_deny installs the verified binary and skips when current" {
+  rust_tools_fixture; run _install_cargo_deny; [ "$status" -eq 0 ]
+  [ -x "$CARGO_DENY_INSTALL_DIR/cargo-deny" ]; [ "$("$CARGO_DENY_INSTALL_DIR/cargo-deny" --version)" = 'cargo-deny 0.22.3' ]
+  : > "$TOOL_CURL_LOG"; : > "$TOOL_WORK_LOG"; run _install_cargo_deny; [ "$status" -eq 0 ]; [ ! -s "$TOOL_CURL_LOG" ]; [ ! -s "$TOOL_WORK_LOG" ]; [ ! -s "$TOOL_SUDO_LOG" ]
+  for old in 0.22.2 0.22.30; do printf '#!/usr/bin/env bash\nprintf "cargo-deny %s\\n"\n' "$old" > "$CARGO_DENY_INSTALL_DIR/cargo-deny"; chmod +x "$CARGO_DENY_INSTALL_DIR/cargo-deny"; : > "$TOOL_CURL_LOG"; : > "$TOOL_WORK_LOG"; run _install_cargo_deny; [ "$status" -eq 0 ]; [ "$(wc -l < "$TOOL_CURL_LOG")" -eq 1 ]; tool_workdirs_gone; done
+}
+
+@test "_install_cargo_deny maps platforms and refuses Intel macOS" {
+  rust_tools_fixture
+  for mapping in 'Linux x86_64 x86_64-unknown-linux-musl' 'Linux aarch64 aarch64-unknown-linux-musl'; do
+    set -- $mapping; export FIXTURE_UNAME_S="$1" FIXTURE_UNAME_M="$2" CARGO_DENY_INSTALL_DIR="$BATS_TEST_TMPDIR/deny-$2"; : > "$TOOL_CURL_LOG"; : > "$TOOL_WORK_LOG"
+    run _install_cargo_deny; [ "$status" -eq 0 ]; grep -Fq "/cargo-deny-0.22.3-$3.tar.gz" "$TOOL_CURL_LOG"
+  done
+  export FIXTURE_UNAME_S=Darwin FIXTURE_UNAME_M=x86_64 CARGO_DENY_INSTALL_DIR="$BATS_TEST_TMPDIR/deny-intel"; rm -rf "$CARGO_DENY_INSTALL_DIR"; : > "$TOOL_CURL_LOG"; run _install_cargo_deny
+  [ "$status" -eq 1 ]; [[ "$output" == *'no prebuilt binary'* ]] || false; [ ! -s "$TOOL_CURL_LOG" ]; [ ! -e "$CARGO_DENY_INSTALL_DIR" ]
+}
+
+@test "_install_cargo_deny refuses a checksum mismatch without leftovers" {
+  rust_tools_fixture; _cargo_deny_pinned_sha256() { printf wrong; }
+  run _install_cargo_deny; [ "$status" -eq 1 ]; [[ "$output" == *'checksum mismatch'* ]] || false
+  [ ! -e "$CARGO_DENY_INSTALL_DIR/cargo-deny" ]; [ -z "$(find "$BATS_TEST_TMPDIR" -name '*.tmp.*' -print)" ]; [ ! -e "$CARGO_DENY_INSTALL_DIR" ]; tool_workdirs_gone
+  _cargo_deny_pinned_sha256() { [[ "$1" == 0.22.3 ]] || return 1; cat "$TOOL_FIXTURE/$2.sha"; }; : > "$TOOL_WORK_LOG"
+  run env FIXTURE_CURL_FAIL=1 bash -c 'set -e; source "$SYSTEM_LIB"; if _install_cargo_deny; then exit 77; else echo caller-survived; fi'
+  [ "$status" -eq 0 ]; [[ "$output" == *caller-survived* ]] || false; tool_workdirs_gone
+  : > "$TOOL_CURL_LOG"; export CARGO_DENY_VERSION=9.9.9; run _install_cargo_deny; [ "$status" -eq 1 ]; unset CARGO_DENY_VERSION; [ ! -s "$TOOL_CURL_LOG" ]
+}
+
+@test "_install_rustup and _install_cargo_deny run under bash 3.2 with set -u" {
+  bash32_or_skip; rust_tools_fixture; export TOOL_RUST_SHA="$(cat "$TOOL_FIXTURE/rustup.sha")"
+  run "$BASH32" -c 'set -euo pipefail; source "$1"; _rustup_pinned_sha256() { printf "%s\n" "$TOOL_RUST_SHA"; }; _install_rustup; _install_rustup; _cargo_deny_pinned_sha256() { cat "$TOOL_FIXTURE/$2.sha"; }; _install_cargo_deny; _install_cargo_deny' _ "$SYSTEM_LIB"
+  [ "$status" -eq 0 ]; [[ "$output" != *'unbound variable'* ]]
+}
+
 @test "_promtool_pinned_sha256 returns the four pinned checksums" {
   [ "$(_promtool_pinned_sha256 3.1.0 darwin amd64)" = de958826f9ca20003b30c48fa3f2fcfa67b2a3aebcabd6230e90bb94f92d86e8 ]
   [ "$(_promtool_pinned_sha256 3.1.0 darwin arm64)" = 8ebe1d60d8864ae3e10a359c3b543563e972505e5ef6fe1d00586d86a7e813fc ]

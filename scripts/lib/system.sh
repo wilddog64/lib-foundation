@@ -941,6 +941,105 @@ function _install_promtool() {
   return 0
 }
 
+function _rustup_pinned_sha256() {
+  local version="${1:-}" target="${2:-}"
+  [[ "$version" == "1.29.3" ]] || return 1
+  case "$target" in
+    aarch64-apple-darwin) printf '%s\n' '63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f' ;;
+    x86_64-apple-darwin) printf '%s\n' 'bc107f1fb0228de7fa32413c89c1b305cea9cd256e94b01150cd054128145429' ;;
+    x86_64-unknown-linux-gnu) printf '%s\n' 'b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55' ;;
+    aarch64-unknown-linux-gnu) printf '%s\n' '9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282' ;;
+    *) return 1 ;;
+  esac
+}
+
+function _install_rustup() {
+  local version="${RUSTUP_VERSION:-1.29.3}" cargo_home="${CARGO_HOME:-${HOME}/.cargo}" rustup_home="${RUSTUP_HOME:-${HOME}/.rustup}"
+  local os arch target="" expected="" actual="" work="" url="" out="" first="" rc=0
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  local bin="${CARGO_HOME:-${HOME}/.cargo}/bin/rustup"
+  if [[ -x "$bin" ]]; then
+    out="$("$bin" --version 2>/dev/null || true)"
+    first="${out%%$'\n'*}"
+    if [[ "$first" == "rustup ${version}" || "$first" == "rustup ${version} "* ]]; then
+      if [[ -f "${rustup_home}/settings.toml" ]] && grep -Fxq 'auto_self_update = "disable"' "${rustup_home}/settings.toml"; then return 0; fi
+      if CARGO_HOME="$cargo_home" "$bin" set auto-self-update disable; then return 0; fi
+      _warn "Failed to disable rustup self-update"
+      return 1
+    fi
+  fi
+  case "${os}-${arch}" in
+    Darwin-arm64|Darwin-aarch64) target="aarch64-apple-darwin" ;;
+    Darwin-x86_64|Darwin-amd64) target="x86_64-apple-darwin" ;;
+    Linux-x86_64|Linux-amd64) target="x86_64-unknown-linux-gnu" ;;
+    Linux-aarch64|Linux-arm64) target="aarch64-unknown-linux-gnu" ;;
+    *) _warn "Cannot install rustup: unsupported platform ${os}-${arch}"; return 1 ;;
+  esac
+  expected="$(_rustup_pinned_sha256 "$version" "$target")" || { _warn "No pinned rustup-init checksum for ${version}-${target}"; return 1; }
+  url="${RUSTUP_BASE_URL:-https://static.rust-lang.org/rustup/archive}/${version}/${target}/rustup-init"
+  work="$(mktemp -d 2>/dev/null)" || return 1
+  if ! ( _run_command -- curl -fsSL -o "${work}/rustup-init" -- "$url" ); then rm -rf "$work"; return 1; fi
+  if command -v shasum >/dev/null 2>&1; then actual="$(shasum -a 256 "${work}/rustup-init" | awk '{print $1}')" || rc=1
+  elif command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "${work}/rustup-init" | awk '{print $1}')" || rc=1
+  else _warn "Cannot verify rustup: shasum or sha256sum is required"; rm -rf "$work"; return 1; fi
+  if (( rc != 0 )) || [[ "$actual" != "$expected" ]]; then _warn "rustup checksum mismatch: expected ${expected}, actual ${actual}"; rm -rf "$work"; return 1; fi
+  if ! chmod 0755 "${work}/rustup-init" || ! CARGO_HOME="$cargo_home" "${work}/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none; then
+    _warn "rustup installer failed"
+    rm -rf "$work"
+    return 1
+  fi
+  rm -rf "$work"
+  if ! CARGO_HOME="$cargo_home" "${cargo_home}/bin/rustup" set auto-self-update disable; then _warn "Failed to disable rustup self-update"; return 1; fi
+  return 0
+}
+
+function _cargo_deny_pinned_sha256() {
+  local version="${1:-}" target="${2:-}"
+  [[ "$version" == "0.22.3" ]] || return 1
+  case "$target" in
+    aarch64-apple-darwin) printf '%s\n' 'be9bf38764d7b87998a27cd1897e507161bd6ac18fca12609cb292b6853ba4c9' ;;
+    x86_64-unknown-linux-musl) printf '%s\n' 'f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c' ;;
+    aarch64-unknown-linux-musl) printf '%s\n' '7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d' ;;
+    *) return 1 ;;
+  esac
+}
+
+function _install_cargo_deny() {
+  local version="${CARGO_DENY_VERSION:-0.22.3}" target_path="${CARGO_DENY_INSTALL_DIR:-${HOME}/.local/bin}/cargo-deny"
+  local os arch target="" expected="" actual="" work="" tarball="" url="" out="" first="" rc=0 extracted="" tmp_target=""
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  if [[ -x "$target_path" ]]; then
+    out="$("$target_path" --version 2>/dev/null || true)"
+    first="${out%%$'\n'*}"
+    if [[ "$first" == "cargo-deny ${version}" || "$first" == "cargo-deny ${version} "* ]]; then return 0; fi
+  fi
+  case "${os}-${arch}" in
+    Darwin-arm64|Darwin-aarch64) target="aarch64-apple-darwin" ;;
+    Linux-x86_64|Linux-amd64) target="x86_64-unknown-linux-musl" ;;
+    Linux-aarch64|Linux-arm64) target="aarch64-unknown-linux-musl" ;;
+    Darwin-x86_64|Darwin-amd64) _warn "cargo-deny has no prebuilt binary for x86_64-apple-darwin"; return 1 ;;
+    *) _warn "Cannot install cargo-deny: unsupported platform ${os}-${arch}"; return 1 ;;
+  esac
+  expected="$(_cargo_deny_pinned_sha256 "$version" "$target")" || { _warn "No pinned cargo-deny checksum for ${version}-${target}"; return 1; }
+  tarball="cargo-deny-${version}-${target}.tar.gz"
+  url="${CARGO_DENY_BASE_URL:-https://github.com/EmbarkStudios/cargo-deny/releases/download}/${version}/${tarball}"
+  work="$(mktemp -d 2>/dev/null)" || return 1
+  if ! ( _run_command -- curl -fsSL -o "${work}/${tarball}" -- "$url" ); then rm -rf "$work"; return 1; fi
+  if command -v shasum >/dev/null 2>&1; then actual="$(shasum -a 256 "${work}/${tarball}" | awk '{print $1}')" || rc=1
+  elif command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "${work}/${tarball}" | awk '{print $1}')" || rc=1
+  else _warn "Cannot verify cargo-deny: shasum or sha256sum is required"; rm -rf "$work"; return 1; fi
+  if (( rc != 0 )) || [[ "$actual" != "$expected" ]]; then _warn "cargo-deny checksum mismatch: expected ${expected}, actual ${actual}"; rm -rf "$work"; return 1; fi
+  if ! tar -xzf "${work}/${tarball}" -C "$work" "cargo-deny-${version}-${target}/cargo-deny"; then rm -rf "$work"; return 1; fi
+  extracted="${work}/cargo-deny-${version}-${target}/cargo-deny"
+  if ! mkdir -p "${target_path%/*}"; then rm -rf "$work"; return 1; fi
+  tmp_target="$(mktemp "${target_path}.tmp.XXXXXX")" || { rm -rf "$work"; return 1; }
+  if ! cp "$extracted" "$tmp_target" || ! chmod 0755 "$tmp_target" || ! mv -f "$tmp_target" "$target_path"; then rm -f "$tmp_target"; rm -rf "$work"; return 1; fi
+  rm -rf "$work"
+  return 0
+}
+
 # _run_parallel_worker <out> <cmd...> <item>
 function _run_parallel_worker() {
   local out="$1" item key base n start end rc
