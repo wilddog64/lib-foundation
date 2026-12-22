@@ -177,6 +177,13 @@ export ENABLE_AGENT_LINT=1
 
 `_install_debian_kubernetes_client`, `_install_redhat_kubernetes_client`, `_install_debian_docker`, `_install_redhat_docker`, `_install_mac_helm`, `_install_redhat_helm`, `_install_debian_helm`, `_install_debian_kubectl`, `_install_redhat_kubectl` — platform-specific installers invoked by the higher-level workflows.
 
+## pinned_tools.sh — Pinned Tool Installs
+
+| Function | Description |
+|---|---|
+| `_pinned_tool_verify <pins> <root> <name>` | Verify the installed file, archive tree, or Homebrew formula against a schema 1 pins file without network access or writes. |
+| `_pinned_tool_install <pins> <root> <name>` | Verify an existing install or download, check, and transactionally install the pinned tool. |
+
 ## core.sh — Cluster Lifecycle
 
 ### Public Functions

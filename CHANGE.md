@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- `_pinned_tool_verify` and `_pinned_tool_install` validate and transactionally install pinned files, archives, or Homebrew formulas from a reviewed pins file.
+
 ## [v0.5.15] — 2026-12-05
 
 ### Security
