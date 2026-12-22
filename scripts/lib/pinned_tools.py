@@ -446,7 +446,14 @@ def outdated(pins):
                     raise Failure(4, "brew info failed")
                 info = json.loads(proc.stdout)["formulae"][0]
                 candidate = info["versions"]["stable"]
-                if not isinstance(candidate, str) or not VERSION.fullmatch(candidate) or candidate.lower() in ("latest", "main", "master", "nightly"):
+                if not isinstance(candidate, str):
+                    raise Failure(4, "bad value")
+                revision = info.get("revision", 0)
+                if type(revision) is not int or revision < 0:
+                    raise Failure(4, "bad value")
+                if revision > 0:
+                    candidate += "_" + str(revision)
+                if not VERSION.fullmatch(candidate) or candidate.lower() in ("latest", "main", "master", "nightly"):
                     raise Failure(4, "bad value")
                 newest = candidate
                 state, reason = ("current", "same version") if newest == pinned else ("newer", "different version")

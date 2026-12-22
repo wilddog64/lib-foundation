@@ -29,7 +29,7 @@ EOF
   cat > "$BIN/brew" <<'EOF'
 #!/bin/bash
 printf 'brew %s\n' "$*" >> "$LOG"
-case "$1" in list) [[ -f "$BREW_STATE" ]] && printf 'fake %s\n' "$(cat "$BREW_STATE")" ;; install) printf '%s' "${BREW_INSTALL_VERSION:-1.0}" > "$BREW_STATE" ;; info) [[ "${BREW_FAIL_INFO:-0}" == 1 ]] && exit 1; case "$3" in brewsame) printf '{"formulae":[{"versions":{"stable":"1.0"}}]}';; bnew) printf '{"formulae":[{"versions":{"stable":"2.0"}}]}';; badbrew) printf '{"formulae":[{"versions":{"stable":"latest"}}]}';; *) printf '{}';; esac ;; esac
+case "$1" in list) [[ -f "$BREW_STATE" ]] && printf 'fake %s\n' "$(cat "$BREW_STATE")" ;; install) printf '%s' "${BREW_INSTALL_VERSION:-1.0}" > "$BREW_STATE" ;; info) [[ "${BREW_FAIL_INFO:-0}" == 1 ]] && exit 1; case "$3" in brewsame|other) printf '{"formulae":[{"versions":{"stable":"1.0"}}]}';; bnew) printf '{"formulae":[{"versions":{"stable":"2.0"}}]}';; badbrew) printf '{"formulae":[{"versions":{"stable":"latest"}}]}';; revone|revoneold) printf '{"formulae":[{"versions":{"stable":"1.0"},"revision":1}]}';; revzero) printf '{"formulae":[{"versions":{"stable":"1.0"},"revision":0}]}';; revmissing) printf '{"formulae":[{"versions":{"stable":"1.0"}}]}';; revtext) printf '{"formulae":[{"versions":{"stable":"1.0"},"revision":"1"}]}';; revbool) printf '{"formulae":[{"versions":{"stable":"1.0"},"revision":true}]}';; revneg) printf '{"formulae":[{"versions":{"stable":"1.0"},"revision":-1}]}';; *) printf '{}';; esac ;; esac
 EOF
   chmod +x "$BIN/curl" "$BIN/brew"; PATH="$BIN:$PATH"; export PATH
   FIXTURE="$BATS_TEST_TMPDIR/file"; printf 'new-file' > "$FIXTURE"; export FIXTURE
@@ -324,6 +324,28 @@ json.dump({'schema':1,'tools':{}},open(sys.argv[1],'w'))
 PY
   : > "$LOG"; run _pinned_tools_outdated "$PINS.special"; [ "$status" -eq 0 ]; [ -z "$output" ]; [ ! -s "$LOG" ]
   run "$BIN/curl" -q -- "https://unlisted.invalid/file"; [ "$status" -eq 22 ]; [[ "$(cat "$LOG")" == *'curl unknown address: https://unlisted.invalid/file'* ]]
+}
+@test "outdated includes positive Homebrew revisions and defaults zero or missing revisions" {
+  python3 - "$PINS.revisions" <<'PY'
+import json,sys
+tools={}
+for name,version in [('revone','1.0_1'),('revoneold','1.0'),('revzero','1.0'),('revmissing','1.0')]: tools[name]={'kind':'brew','version':version}
+tools['other']={'kind':'brew','version':'1.0'}
+json.dump({'schema':1,'tools':tools},open(sys.argv[1],'w'))
+PY
+  run _pinned_tools_outdated "$PINS.revisions"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *$'revone\t1.0_1\t1.0_1\tcurrent\tsame version'* && "$output" == *$'revoneold\t1.0\t1.0_1\tnewer\tdifferent version'* && "$output" == *$'revzero\t1.0\t1.0\tcurrent\tsame version'* && "$output" == *$'revmissing\t1.0\t1.0\tcurrent\tsame version'* && "$output" == *$'other\t1.0\t1.0\tcurrent\tsame version'* ]] || { echo "$output"; return 1; }
+}
+@test "outdated rejects invalid Homebrew revisions and continues listing other tools" {
+  python3 - "$PINS.revisions" <<'PY'
+import json,sys
+tools={name:{'kind':'brew','version':'1.0'} for name in ('revtext','revbool','revneg','other')}
+json.dump({'schema':1,'tools':tools},open(sys.argv[1],'w'))
+PY
+  run _pinned_tools_outdated "$PINS.revisions"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *$'revtext\t1.0\t1.0\tunknown\tbad value'* && "$output" == *$'revbool\t1.0\t1.0\tunknown\tbad value'* && "$output" == *$'revneg\t1.0\t1.0\tunknown\tbad value'* && "$output" == *$'other\t1.0\t1.0\tcurrent\tsame version'* ]] || { echo "$output"; return 1; }
 }
 @test "propose covers every platform, removes the proof and leaves the pins file" {
   local base="$BATS_TEST_TMPDIR/batch-pins.json" new="$BATS_TEST_TMPDIR/proposed.json" archivepins="$BATS_TEST_TMPDIR/archive-pins.json" hfout="$BATS_TEST_TMPDIR/hf-pins.json" brewout="$BATS_TEST_TMPDIR/brew-pins.json" before log_before

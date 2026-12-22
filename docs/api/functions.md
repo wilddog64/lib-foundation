@@ -183,7 +183,7 @@ export ENABLE_AGENT_LINT=1
 |---|---|
 | `_pinned_tool_verify <pins> <root> <name>` | Verify the installed file, archive tree, or Homebrew formula against a schema 1 pins file without network access or writes. |
 | `_pinned_tool_install <pins> <root> <name>` | Verify an existing install or download, check, and transactionally install the pinned tool. |
-| `_pinned_tools_outdated <pins>` | List each pin, newest publisher version or revision, state, and reason without changing the pins or installed tools. |
+| `_pinned_tools_outdated <pins>` | List each pin, newest publisher version or revision (including Homebrew revisions), state, and reason without changing the pins or installed tools. |
 | `_pinned_tool_propose <pins> <name> <version-or-revision> <out-file>` | Validate downloads for every pinned platform and write a new pins file for review; never installs or overwrites an output file. |
 
 ## core.sh — Cluster Lifecycle
