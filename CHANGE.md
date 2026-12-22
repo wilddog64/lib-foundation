@@ -4,6 +4,7 @@
 
 ### Added
 - `_pinned_tool_verify` and `_pinned_tool_install` validate and transactionally install pinned files, archives, or Homebrew formulas from a reviewed pins file.
+- `_pinned_tools_outdated` reports publisher versions and `_pinned_tool_propose` writes a validated upgrade proposal without changing installed tools or the active pins file.
 
 ## [v0.5.15] — 2026-12-05
 

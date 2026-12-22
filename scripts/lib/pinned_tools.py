@@ -262,11 +262,11 @@ def archive_extract(archive, dest, cfg):
     try:
         with tarfile.open(archive, "r:gz") as tar:
             members = tar.getmembers()
-            payloads = {m.name: tar.extractfile(m).read() for m in members if m.type in (tarfile.REGTYPE, tarfile.AREGTYPE)}
     except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
         fail(5, "damaged archive: " + str(exc))
     names, lower = set(), set()
     kinds = {}
+    total_size = 0
     for member in members:
         name = member.name
         parts = name.split("/")
@@ -281,6 +281,9 @@ def archive_extract(archive, dest, cfg):
             fail(5, "set-id archive member")
         if member.type in (tarfile.REGTYPE, tarfile.AREGTYPE):
             kind = "file"
+            total_size += member.size
+            if total_size > 4 * 1024 * 1024 * 1024:
+                fail(5, "archive too large")
         elif member.type == tarfile.DIRTYPE:
             kind = "dir"
         elif member.issym():
@@ -313,6 +316,11 @@ def archive_extract(archive, dest, cfg):
                 cursor = "/".join(cursor.split("/")[:-1] + [target])
             if link.startswith("/") or "/" in link or link in ("", ".", "..") or cursor in visited or cursor not in member_by_name or member_by_name[cursor].type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
                 fail(5, "unsafe archive link")
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            payloads = {m.name: tar.extractfile(m).read() for m in members if m.type in (tarfile.REGTYPE, tarfile.AREGTYPE)}
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
+        fail(5, "damaged archive: " + str(exc))
     os.mkdir(dest)
     os.chmod(dest, 0o755)
     for member in members:
@@ -333,6 +341,252 @@ def archive_extract(archive, dest, cfg):
             os.makedirs(os.path.dirname(out), mode=0o755, exist_ok=True)
             os.chmod(os.path.dirname(out), 0o755)
             os.symlink(member.linkname, out)
+
+def download_file(url, destination=None, api=False):
+    """Shared HTTPS-only downloader for artifacts and publisher APIs."""
+    args = ["curl", "-q", "--location", "--silent", "--show-error", "--globoff", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "--proto", "=https", "--proto-redir", "=https"]
+    if api:
+        args += ["--max-filesize", "20971520", "--write-out", "\\n%{http_code}"]
+    else:
+        args += ["--fail"]
+    if destination:
+        args += ["-o", destination]
+    args += ["--", url]
+    try:
+        proc = subprocess.run(args, stdout=subprocess.PIPE if api else subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=None)
+    except OSError as exc:
+        fail(4, "curl failed: " + str(exc))
+    if proc.returncode:
+        if api and proc.returncode == 63:
+            fail(4, "unknown: response too large")
+        fail(4, "curl failed: " + str(proc.returncode))
+    if not api:
+        return None
+    raw = proc.stdout
+    if len(raw) > 20 * 1024 * 1024:
+        fail(4, "unknown: response too large")
+    try:
+        body, status = raw.rsplit(b"\n", 1)
+        code = status.decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        fail(4, "unknown: bad HTTP response")
+    if code in ("403", "429"):
+        fail(4, "rate limit")
+    if code == "404":
+        fail(4, "not found")
+    if code != "200":
+        fail(4, "HTTP " + code)
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        fail(4, "unknown: response is not JSON")
+
+def expanded_url(tool, cfg, version=None, revision=None):
+    source = tool["source"]
+    result = cfg["url"]
+    if "tag" in source:
+        tag = source["tag"].replace("{version}", version or tool["version"])
+        result = result.replace("{tag}", tag)
+    return result.replace("{version}", version or tool["version"]).replace("{revision}", revision or source.get("revision", ""))
+
+def source_api(tool, latest=True, value=None):
+    source = tool["source"]
+    if "github" in source:
+        suffix = "latest" if latest else "tags/" + value
+        return "https://api.github.com/repos/" + source["github"] + "/releases/" + suffix
+    repo = source["huggingface"]
+    if latest:
+        return "https://huggingface.co/api/models/" + repo
+    return "https://huggingface.co/api/models/" + repo + "/tree/" + value + "?recursive=true"
+
+def api_data(tool, latest=True, value=None):
+    return download_file(source_api(tool, latest, value), api=True)
+
+def file_digest_from_release(data, wanted):
+    assets = data.get("assets", []) if isinstance(data, dict) else []
+    for asset in assets:
+        if isinstance(asset, dict) and asset.get("name") == wanted:
+            digest = asset.get("digest")
+            return digest
+    return "missing"
+
+def hf_path(cfg):
+    try:
+        return cfg["url"].split("/resolve/", 1)[1].split("/", 1)[1]
+    except (IndexError, AttributeError):
+        return ""
+
+def archive_top_folder(archive):
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            members = tar.getmembers()
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
+        fail(5, "damaged archive: " + str(exc))
+    tops = {member.name.split("/", 1)[0] for member in members if member.name}
+    if len(tops) != 1:
+        fail(5, "archive has more than one top folder")
+    top = next(iter(tops))
+    if not PART.fullmatch(top):
+        fail(5, "unsafe archive top folder")
+    return top
+
+def outdated(pins):
+    data = load(pins)
+    unknown = 0
+    for name, tool in data["tools"].items():
+        pinned = tool["version"]
+        newest, state, reason = pinned, "unknown", "unknown"
+        try:
+            if tool["kind"] == "brew":
+                try:
+                    proc = subprocess.run(["brew", "info", "--json=v2", name], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                except FileNotFoundError:
+                    raise Failure(4, "brew not found")
+                if proc.returncode:
+                    raise Failure(4, "brew info failed")
+                info = json.loads(proc.stdout)["formulae"][0]
+                candidate = info["versions"]["stable"]
+                if not isinstance(candidate, str) or not VERSION.fullmatch(candidate) or candidate.lower() in ("latest", "main", "master", "nightly"):
+                    raise Failure(4, "bad value")
+                newest = candidate
+                state, reason = ("current", "same version") if newest == pinned else ("newer", "different version")
+            elif "github" in tool["source"]:
+                release = api_data(tool)
+                tag = release.get("tag_name", "") if isinstance(release, dict) else ""
+                template = tool["source"]["tag"]
+                before, after = template.split("{version}")
+                if not tag.startswith(before) or (after and not tag.endswith(after)):
+                    raise Failure(4, "other tag form")
+                candidate = tag[len(before):len(tag)-len(after) if after else None]
+                if not VERSION.fullmatch(candidate) or candidate.lower() in ("latest", "main", "master", "nightly"):
+                    raise Failure(4, "bad value")
+                missing = [expanded_url(tool, cfg, candidate).rsplit("/", 1)[-1] for cfg in tool["platforms"].values() if file_digest_from_release(release, expanded_url(tool, cfg, candidate).rsplit("/", 1)[-1]) == "missing"]
+                if missing:
+                    raise Failure(4, "release " + tag + " has no " + ", ".join(missing))
+                newest = candidate
+                state, reason = ("current", "same version") if candidate == pinned else ("newer", "different version")
+            else:
+                head = api_data(tool)
+                revision = head.get("sha", "") if isinstance(head, dict) else ""
+                if not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
+                    raise Failure(4, "bad value")
+                tree = api_data(tool, False, revision)
+                newest = revision[:12]
+                statuses = []
+                for cfg in tool["platforms"].values():
+                    wanted = hf_path(cfg)
+                    entry = next((x for x in tree if isinstance(x, dict) and x.get("path") == wanted), None)
+                    if entry is None:
+                        statuses.append(("unknown", "revision " + newest + " has no " + wanted))
+                    else:
+                        lfs = entry.get("lfs")
+                        oid = lfs.get("oid") if isinstance(lfs, dict) else None
+                        if oid is None:
+                            statuses.append(("unknown", "revision " + newest + " has no checksum for " + wanted))
+                        else:
+                            statuses.append(("current", "same checksum") if oid == cfg["sha256"] else ("newer", "different checksum"))
+                state, reason = statuses[0]
+                if any(s == "unknown" for s, _ in statuses):
+                    state, reason = next(pair for pair in statuses if pair[0] == "unknown")
+                elif any(s == "newer" for s, _ in statuses):
+                    state, reason = next(pair for pair in statuses if pair[0] == "newer")
+        except Failure as exc:
+            if exc.code == 3:
+                raise
+            reason = str(exc)
+            if "rate limit" in reason: newest = pinned
+        except (KeyError, IndexError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            reason = "unknown: bad value"
+        if state == "unknown": unknown += 1
+        print("\t".join((name, pinned, newest, state, reason)))
+    if data["tools"] and unknown == len(data["tools"]):
+        fail(4, "all tools unknown")
+
+def propose(pins, name, value, out_file):
+    data = load(pins)
+    if name not in data["tools"]:
+        fail(3, "unknown or invalid tool")
+    tool = data["tools"][name]
+    if not NAME.fullmatch(name): fail(3, "unknown or invalid tool")
+    if tool["kind"] == "brew":
+        if not VERSION.fullmatch(value): fail(3, "bad version")
+        tool["version"] = value
+    else:
+        if "github" in tool["source"] and not VERSION.fullmatch(value): fail(3, "bad version")
+        if "huggingface" in tool["source"] and not re.fullmatch(r"[0-9a-fA-F]{40}", value): fail(3, "bad revision")
+        if "github" in tool["source"]:
+            tool["version"] = value
+        else:
+            tool["source"]["revision"] = value
+            tool["version"] = value[:12]
+        validate(data)
+        work = tempfile.mkdtemp(prefix="pinned-tools-propose-")
+        try:
+            keydata = {}
+            for key, cfg in tool["platforms"].items():
+                url = expanded_url(tool, cfg, tool["version"], value if "huggingface" in tool["source"] else None)
+                path = os.path.join(work, "download-" + key)
+                download_file(url, path)
+                digest = sha_file(path)
+                publisher = None
+                if "github" in tool["source"]:
+                    tag = tool["source"]["tag"].replace("{version}", value)
+                    rel = api_data(tool, False, tag)
+                    publisher = file_digest_from_release(rel, url.rsplit("/", 1)[-1])
+                    if publisher == "missing": fail(4, "release " + tag + " has no " + url.rsplit("/", 1)[-1])
+                    if publisher is not None:
+                        if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", str(publisher)): fail(5, "bad publisher checksum")
+                        if publisher[7:].lower() != digest: fail(5, "publisher checksum differs")
+                else:
+                    tree = api_data(tool, False, value)
+                    wanted = hf_path(cfg)
+                    entry = next((x for x in tree if isinstance(x, dict) and x.get("path") == wanted), None)
+                    if entry is None:
+                        fail(4, "revision " + value[:12] + " has no " + wanted)
+                    lfs = entry.get("lfs")
+                    publisher = lfs.get("oid") if isinstance(lfs, dict) else None
+                    if publisher is not None and not re.fullmatch(r"[0-9a-fA-F]{64}", publisher): fail(5, "bad publisher checksum")
+                    if publisher is not None and publisher.lower() != digest: fail(5, "publisher checksum differs")
+                if publisher is None: print(name + " " + key + ": publisher lists no checksum", file=sys.stderr)
+                updated = dict(cfg); updated["sha256"] = digest; updated.pop("proof", None)
+                if tool["kind"] == "archive":
+                    stage = os.path.join(work, "stage-" + key)
+                    new_cfg = dict(cfg)
+                    new_cfg["strip"] = archive_top_folder(path)
+                    archive_extract(path, stage, new_cfg)
+                    entries = []
+                    for current, dirs, files in os.walk(stage, followlinks=False):
+                        for leaf in dirs + files:
+                            full = os.path.join(current, leaf); rel = os.path.relpath(full, stage).replace(os.sep, "/"); st = os.lstat(full)
+                            if stat.S_ISDIR(st.st_mode): continue
+                            if stat.S_ISLNK(st.st_mode): entries.append({"path":rel,"type":"link","to":os.readlink(full)})
+                            else: entries.append({"path":rel,"type":"file","sha256":sha_file(full),"executable":bool(st.st_mode & 0o111)})
+                    entries.sort(key=lambda x:x["path"])
+                    if not validate_manifest(entries, sha_bytes(json.dumps(entries,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode())): fail(5,"unsafe proposed manifest")
+                    total = sum(os.path.getsize(os.path.join(stage,*x["path"].split("/"))) for x in entries if x["type"] == "file")
+                    if total > 4 * 1024 * 1024 * 1024: fail(5,"archive too large")
+                    updated["manifest"] = entries; updated["manifest_sha256"] = sha_bytes(json.dumps(entries,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode())
+                    updated["strip"] = new_cfg["strip"]
+                keydata[key] = updated
+            tool["platforms"] = keydata
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    validate(data)
+    encoded = json.dumps(data, indent=2, ensure_ascii=True) + "\n"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"): flags |= os.O_NOFOLLOW
+    created = False
+    try:
+        fd = os.open(out_file, flags, 0o600)
+        created = True
+        with os.fdopen(fd, "w", encoding="utf-8") as stream: stream.write(encoded)
+    except FileExistsError:
+        fail(7, "output already exists")
+    except OSError as exc:
+        if created:
+            try: os.unlink(out_file)
+            except OSError: pass
+        fail(7, "cannot write output: " + str(exc))
 
 def remove_any(path):
     if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
@@ -403,16 +657,9 @@ def install(pins, root, name, tool, key):
     cfg = tool["platforms"][key]
     work = tempfile.mkdtemp(dir=tmp_root)
     try:
-        source = tool["source"]
-        url = cfg["url"]
-        if "tag" in source:
-            url = url.replace("{tag}", source["tag"].replace("{version}", tool["version"]))
-        url = url.replace("{version}", tool["version"]).replace("{revision}", source.get("revision", ""))
+        url = expanded_url(tool, cfg)
         download = os.path.join(work, "download")
-        args = ["curl", "-q", "--fail", "--location", "--silent", "--show-error", "--globoff", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60", "--proto", "=https", "--proto-redir", "=https", "-o", download, "--", url]
-        proc = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if proc.returncode:
-            fail(4, "curl failed: " + str(proc.returncode))
+        download_file(url, download)
         if sha_file(download) != cfg["sha256"]:
             fail(5, "download checksum differs")
         stage = os.path.join(work, "stage")
@@ -441,9 +688,16 @@ def install(pins, root, name, tool, key):
         remove_any(work)
 
 def main():
-    if len(sys.argv) != 5 or sys.argv[1] not in ("verify", "install"):
+    if len(sys.argv) < 3:
         fail(3, "bad arguments")
-    action, pins, root, name = sys.argv[1:]
+    action = sys.argv[1]
+    if action == "outdated" and len(sys.argv) == 3:
+        outdated(sys.argv[2]); return
+    if action == "propose" and len(sys.argv) == 6:
+        propose(*sys.argv[2:]); return
+    if len(sys.argv) != 5 or action not in ("verify", "install"):
+        fail(3, "bad arguments")
+    _, pins, root, name = sys.argv[1:]
     data = load(pins)
     if not isinstance(name, str) or not NAME.fullmatch(name) or name not in data["tools"]:
         fail(3, "unknown or invalid tool")
@@ -467,11 +721,24 @@ if __name__ == "__main__":
     try:
         main()
     except Failure as exc:
-        name = sys.argv[-1] if len(sys.argv) > 1 else "pinned-tool"
-        shown = repr(name) if not isinstance(name, str) or not NAME.fullmatch(name) else name
+        action = sys.argv[1] if len(sys.argv) > 1 else ""
+        if action == "outdated":
+            shown = "pinned-tools: " + sys.argv[2] if len(sys.argv) > 2 else "pinned-tools"
+        elif action == "propose" and len(sys.argv) > 5:
+            name = sys.argv[3]
+            shown = (name if NAME.fullmatch(name) else repr(name)) + " (" + sys.argv[5] + ")"
+        else:
+            name = sys.argv[-1] if len(sys.argv) > 1 else "pinned-tool"
+            shown = name if isinstance(name, str) and NAME.fullmatch(name) else repr(name)
         print(shown + ": " + str(exc), file=sys.stderr)
         sys.exit(exc.code)
     except BaseException as exc:
-        name = sys.argv[-1] if len(sys.argv) > 1 else "pinned-tool"
-        print(repr(name) + ": " + str(exc), file=sys.stderr)
+        action = sys.argv[1] if len(sys.argv) > 1 else ""
+        if action == "outdated":
+            shown = "pinned-tools: " + sys.argv[2] if len(sys.argv) > 2 else "pinned-tools"
+        elif action == "propose" and len(sys.argv) > 5:
+            shown = sys.argv[3] + " (" + sys.argv[5] + ")"
+        else:
+            shown = repr(sys.argv[-1] if len(sys.argv) > 1 else "pinned-tool")
+        print(shown + ": " + str(exc), file=sys.stderr)
         sys.exit(7)

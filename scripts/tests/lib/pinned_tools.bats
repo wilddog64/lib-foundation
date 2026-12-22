@@ -9,18 +9,27 @@ setup() {
   SCRATCH="$BATS_TEST_TMPDIR/root"; BIN="$BATS_TEST_TMPDIR/bin"; LOG="$BATS_TEST_TMPDIR/calls"
   mkdir -p "$SCRATCH" "$BIN"
   export LOG
+  API_RESPONSE="$BATS_TEST_TMPDIR/api-response"; printf '{}' > "$API_RESPONSE"; export API_RESPONSE
+  API_TABLE="$BATS_TEST_TMPDIR/curl-table"; : > "$API_TABLE"; export API_TABLE
   cat > "$BIN/curl" <<'EOF'
 #!/bin/bash
 printf 'curl %s\n' "$*" >> "$LOG"
-while [[ $# -gt 0 ]]; do if [[ "$1" == -o ]]; then out="$2"; shift 2; else shift; fi; done
 if [[ -n "${CURL_WAIT_MARKER:-}" ]]; then : > "$CURL_WAIT_MARKER"; while [[ ! -e "$CURL_RELEASE" ]]; do :; done; fi
 if [[ "${CURL_FAIL:-0}" == 1 ]]; then exit 22; fi
-cp "$FIXTURE" "$out"
+out=""; url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in -o) out="$2"; shift 2 ;; --) url="$2"; break ;; *) shift ;; esac
+done
+row="$(awk -F '\t' -v u="$url" '$1==u {print; exit}' "$API_TABLE")"
+if [[ -z "$row" ]]; then printf 'curl unknown address: %s\n' "$url" >> "$LOG"; exit 22; fi
+IFS=$'\t' read -r address status body <<< "$row"
+if [[ -n "$out" ]]; then cp "$body" "$out"; else cat "$body"; printf '\n%s' "$status"; fi
+if [[ "$status" != 200 && -n "$out" ]]; then exit 22; fi
 EOF
   cat > "$BIN/brew" <<'EOF'
 #!/bin/bash
 printf 'brew %s\n' "$*" >> "$LOG"
-case "$1" in list) [[ -f "$BREW_STATE" ]] && printf 'fake %s\n' "$(cat "$BREW_STATE")" ;; install) printf '%s' "${BREW_INSTALL_VERSION:-1.0}" > "$BREW_STATE" ;; esac
+case "$1" in list) [[ -f "$BREW_STATE" ]] && printf 'fake %s\n' "$(cat "$BREW_STATE")" ;; install) printf '%s' "${BREW_INSTALL_VERSION:-1.0}" > "$BREW_STATE" ;; info) [[ "${BREW_FAIL_INFO:-0}" == 1 ]] && exit 1; case "$3" in brewsame) printf '{"formulae":[{"versions":{"stable":"1.0"}}]}';; bnew) printf '{"formulae":[{"versions":{"stable":"2.0"}}]}';; badbrew) printf '{"formulae":[{"versions":{"stable":"latest"}}]}';; *) printf '{}';; esac ;; esac
 EOF
   chmod +x "$BIN/curl" "$BIN/brew"; PATH="$BIN:$PATH"; export PATH
   FIXTURE="$BATS_TEST_TMPDIR/file"; printf 'new-file' > "$FIXTURE"; export FIXTURE
@@ -28,12 +37,23 @@ EOF
   BREW_STATE="$BATS_TEST_TMPDIR/brew-state"; export BREW_STATE
   OS="$(uname -s | tr '[:upper:]' '[:lower:]')"; ARCH="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"; PLATFORM="$OS-$ARCH"
   PINS="$BATS_TEST_TMPDIR/pins.json"
+  printf 'https://example.invalid/v1.0\t200\t%s\n' "$FIXTURE" >> "$API_TABLE"
+  printf 'https://example.invalid/x\t200\t%s\n' "$FIXTURE" >> "$API_TABLE"
   python3 - "$PINS" "$SHA" "$PLATFORM" <<'PY'
 import json,sys
 p,sha,key=sys.argv[1:]
 json.dump({'schema':1,'tools':{'fake':{'version':'1.0','kind':'file','target':'bin/fake','executable':True,'source':{'github':'owner/repo','tag':'v{version}'},'platforms':{key:{'url':'https://example.invalid/{tag}','sha256':sha}}}}},open(p,'w'))
 PY
 }
+curl_answer() {
+  local address="$1" status="$2" body="$3" temp="$API_TABLE.tmp"
+  awk -F '\t' -v u="$address" '$1!=u' "$API_TABLE" > "$temp"; mv "$temp" "$API_TABLE"
+  if [[ "$address" == *api.github.com* || "$address" == *huggingface.co/api* ]]; then
+    body="$API_TABLE.body.$(wc -l < "$API_TABLE" | tr -d ' ')"; cp "$3" "$body"
+  fi
+  printf '%s\t%s\t%s\n' "$address" "$status" "$body" >> "$API_TABLE"
+}
+curl_json() { printf '%s' "$3" > "$API_RESPONSE"; curl_answer "$1" "$2" "$API_RESPONSE"; }
 archive_fixture() {
   local root="$1"; mkdir -p "$root"; printf 'hello' > "$root/a"
   ln -s a "$root/alias"
@@ -253,4 +273,159 @@ while not __import__("os").path.exists(sys.argv[3]) and time.monotonic()<end: pa
 @test "all functions run under /bin/bash with set -u" {
   run /bin/bash -uc 'source "$1"; if _pinned_tool_verify "$2" "$3" fake; then verify_rc=0; else verify_rc=$?; fi; if _pinned_tool_install "$2" "$3" fake; then install_rc=0; else install_rc=$?; fi; printf "BASH_VERSION=%s verify=%s install=%s\\n" "$BASH_VERSION" "$verify_rc" "$install_rc"; [ "$verify_rc" -eq 1 ] && [ "$install_rc" -eq 0 ]' _ "$LIB" "$PINS" "$SCRATCH"
   [ "$status" -eq 0 ]; [[ "$output" == *'verify=1 install=0'* ]]; if [[ "$(uname -s)" == Darwin ]]; then [[ "$output" == *'BASH_VERSION=3.2'* ]]; fi
+  local moved="$BATS_TEST_TMPDIR/moved-lib"; mkdir "$moved"; cp "$LIB" "$moved/pinned_tools.sh"
+  run /bin/bash -uc 'source "$1"; for f in _pinned_tool_verify _pinned_tool_install _pinned_tools_outdated _pinned_tool_propose; do case "$f" in _pinned_tool_verify|_pinned_tool_install) if "$f" "$2" "$3" fake; then rc=0; else rc=$?; fi;; _pinned_tools_outdated) if "$f" "$2"; then rc=0; else rc=$?; fi;; *) if "$f" "$2" fake 1 "$4"; then rc=0; else rc=$?; fi;; esac; [ "$rc" -eq 7 ] || exit 1; done' _ "$moved/pinned_tools.sh" "$PINS" "$SCRATCH" "$BATS_TEST_TMPDIR/out"
+  [ "$status" -eq 0 ]; [ "$(printf '%s\n' "$output" | wc -l | tr -d ' ')" -eq 4 ]
+}
+@test "outdated lists newer, current and unknown and changes nothing" {
+  python3 - "$PINS" <<'PY'
+import json,sys
+p=json.load(open(sys.argv[1])); t=p['tools']['fake']; key=next(iter(t['platforms'])); other='linux-amd64' if key!='linux-amd64' else 'darwin-arm64'
+p['tools']['current']=json.loads(json.dumps(t)); p['tools']['current']['version']='2.0'; p['tools']['current']['target']='bin/current'
+p['tools']['unknown']=json.loads(json.dumps(t)); p['tools']['unknown']['target']='bin/unknown'; p['tools']['unknown']['platforms'][key]['url']='https://example.invalid/absent'
+p['tools']['otheronly']=json.loads(json.dumps(t)); p['tools']['otheronly']['target']='bin/other'; p['tools']['otheronly']['platforms']={other:{'url':'https://example.invalid/{tag}','sha256':'0'*64}}
+for name,path in [('hfcur','same.bin'),('hfnew','new.bin')]:
+ p['tools'][name]={'version':'a'*12,'kind':'file','target':'bin/'+name,'executable':False,'source':{'huggingface':'owner/model','revision':'a'*40},'platforms':{key:{'url':'https://hf.invalid/resolve/{revision}/'+path,'sha256':('0'*63+'1')}}}
+p['tools']['brewsame']={'version':'1.0','kind':'brew'}; p['tools']['bnew']={'version':'1.0','kind':'brew'}
+json.dump(p,open(sys.argv[1],'w'))
+PY
+  local before; before="$(shasum -a 256 "$PINS" | awk '{print $1}')"
+  printf '{"tag_name":"v2.0","assets":[{"name":"v2.0","digest":null}]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/latest' 200 "$API_RESPONSE"
+  local rev; rev="$(printf 'b%.0s' {1..40})"; printf '{"sha":"%s"}' "$rev" > "$API_RESPONSE"; curl_answer 'https://huggingface.co/api/models/owner/model' 200 "$API_RESPONSE"
+  printf '[{"path":"same.bin","lfs":{"oid":"%064d"}},{"path":"new.bin","lfs":{"oid":"%064d"}}]' 1 2 > "$API_RESPONSE"; curl_answer "https://huggingface.co/api/models/owner/model/tree/$rev?recursive=true" 200 "$API_RESPONSE"
+  run _pinned_tools_outdated "$PINS"; [ "$status" -eq 0 ] || { echo "status=$status output=$output"; return 1; }; [[ "$output" == *$'fake\t1.0\t2.0\tnewer\tdifferent version'* && "$output" == *$'current\t2.0\t2.0\tcurrent\tsame version'* && "$output" == *$'unknown\t1.0\t1.0\tunknown\trelease v2.0 has no absent'* && "$output" == *$'otheronly\t1.0\t2.0\tnewer\tdifferent version'* && "$output" == *$'hfcur\t'*$'current\tsame checksum'* && "$output" == *$'hfnew\t'*$'newer\tdifferent checksum'* && "$output" == *$'brewsame\t1.0\t1.0\tcurrent\tsame version'* && "$output" == *$'bnew\t1.0\t2.0\tnewer\tdifferent version'* ]] || { echo "$output"; return 1; }; [[ -s "$LOG" ]]
+  [ "$before" = "$(shasum -a 256 "$PINS" | awk '{print $1}')" ]
+}
+@test "outdated reports a rate limit, another tag form and a missing file as unknown" {
+  printf '{"tag_name":"v2.0","assets":[]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/latest' 403 "$API_RESPONSE"
+  run _pinned_tools_outdated "$PINS"; [ "$status" -eq 4 ]; [[ "$output" == *'rate limit'* && "$output" == *"pinned-tools: $PINS: all tools unknown"* ]]
+  printf '{"tag_name":"release-2.0","assets":[]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/latest' 200 "$API_RESPONSE"
+  run _pinned_tools_outdated "$PINS"; [ "$status" -eq 4 ]; [[ "$output" == *'other tag form'* ]]
+  printf '{"tag_name":"v2.0","assets":[]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/latest' 200 "$API_RESPONSE"
+  run _pinned_tools_outdated "$PINS"; [ "$status" -eq 4 ]; [[ "$output" == *'release v2.0 has no v2.0'* ]]
+  python3 - "$PINS.special" <<'PY'
+import json,sys
+key='darwin-arm64'
+base=lambda target,url:{'version':'1.0','kind':'file','target':target,'executable':False,'source':{'github':'owner/multi','tag':'v{version}'},'platforms':{'darwin-arm64':{'url':url+'-arm','sha256':'0'*64},'linux-amd64':{'url':url+'-amd','sha256':'0'*64}}}
+hf=lambda target,path:{'version':'a'*12,'kind':'file','target':target,'executable':False,'source':{'huggingface':'owner/hfrepo','revision':'a'*40},'platforms':{key:{'url':'https://hf.invalid/resolve/{revision}/'+path,'sha256':'0'*64}}}
+p={'schema':1,'tools':{'multi':base('bin/multi','https://files.invalid/f-{tag}'),'h_missing':hf('bin/hmissing','missing.bin'),'h_null':hf('bin/hnull','null.bin'),'brewfail':{'version':'1.0','kind':'brew'},'badbrew':{'version':'1.0','kind':'brew'},'good':{'version':'1.0','kind':'file','target':'bin/good','executable':False,'source':{'github':'owner/multi','tag':'v{version}'},'platforms':{key:{'url':'https://files.invalid/f-{tag}-arm','sha256':'0'*64}}}}}; json.dump(p,open(sys.argv[1],'w'))
+PY
+  printf '{"tag_name":"v2.0","assets":[{"name":"f-v2.0-arm","digest":null}]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/multi/releases/latest' 200 "$API_RESPONSE"
+  local rev; rev="$(printf 'b%.0s' {1..40})"; printf '{"sha":"%s"}' "$rev" > "$API_RESPONSE"; curl_answer 'https://huggingface.co/api/models/owner/hfrepo' 200 "$API_RESPONSE"
+  printf '[{"path":"null.bin","lfs":null}]' > "$API_RESPONSE"; curl_answer "https://huggingface.co/api/models/owner/hfrepo/tree/$rev?recursive=true" 200 "$API_RESPONSE"
+  mkdir "$BATS_TEST_TMPDIR/no-brew"; ln -s "$BIN/curl" "$BATS_TEST_TMPDIR/no-brew/curl"
+  run env PATH="$BATS_TEST_TMPDIR/no-brew:/usr/bin:/bin" /usr/bin/python3 -I "$BATS_TEST_DIRNAME/../../lib/pinned_tools.py" outdated "$PINS.special"
+  [ "$status" -eq 0 ] || { echo "special status=$status output=$output"; return 1; }; [[ "$output" == *'release v2.0 has no f-v2.0-amd'* && "$output" == *"revision ${rev:0:12} has no missing.bin"* && "$output" == *"revision ${rev:0:12} has no checksum for null.bin"* && "$output" == *$'brewfail\t1.0\t1.0\tunknown\tbrew not found'* && "$output" == *$'badbrew\t1.0\t1.0\tunknown\tbrew not found'* && "$output" == *$'good\t1.0\t2.0\tnewer'* ]] || { echo "$output"; return 1; }; [[ "$(cat "$LOG")" == *'--max-filesize 20971520'* ]]
+  run env PATH="$BIN:/usr/bin:/bin" /usr/bin/python3 -I "$BATS_TEST_DIRNAME/../../lib/pinned_tools.py" outdated "$PINS.special"
+  [ "$status" -eq 0 ] || { echo "brew shape status=$status output=$output"; return 1; }; [[ "$output" == *$'badbrew\t1.0\t1.0\tunknown\tbad value'* ]] || { echo "$output"; return 1; }
+  python3 - "$PINS.special" <<'PY'
+import json,sys
+json.dump({'schema':1,'tools':{}},open(sys.argv[1],'w'))
+PY
+  : > "$LOG"; run _pinned_tools_outdated "$PINS.special"; [ "$status" -eq 0 ]; [ -z "$output" ]; [ ! -s "$LOG" ]
+  run "$BIN/curl" -q -- "https://unlisted.invalid/file"; [ "$status" -eq 22 ]; [[ "$(cat "$LOG")" == *'curl unknown address: https://unlisted.invalid/file'* ]]
+}
+@test "propose covers every platform, removes the proof and leaves the pins file" {
+  local base="$BATS_TEST_TMPDIR/batch-pins.json" new="$BATS_TEST_TMPDIR/proposed.json" archivepins="$BATS_TEST_TMPDIR/archive-pins.json" hfout="$BATS_TEST_TMPDIR/hf-pins.json" brewout="$BATS_TEST_TMPDIR/brew-pins.json" before log_before
+  python3 - "$base" "$BATS_TEST_TMPDIR" <<'PY'
+import hashlib,json,os,sys,tarfile
+p,root=sys.argv[1:]; old='0'*64; rev='a'*40
+def mf(data): return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()).hexdigest()
+manifest=[{'path':'a','type':'file','sha256':hashlib.sha256(b'old').hexdigest(),'executable':False}]
+with tarfile.open(root+'/pkg-2.0.tar.gz','w:gz') as t:
+ x=tarfile.TarInfo('pkg-2.0'); x.type=tarfile.DIRTYPE; t.addfile(x)
+ x=tarfile.TarInfo('pkg-2.0/a'); x.size=7; t.addfile(x,__import__('io').BytesIO(b'archive'))
+for filename,body in [('arm.bin',b'arm-new'),('amd.bin',b'amd-new'),('model.bin',b'hf-new')]: open(root+'/'+filename,'wb').write(body)
+key=os.uname().sysname.lower()+'-'+({'arm64':'arm64','aarch64':'arm64','x86_64':'amd64'}.get(os.uname().machine,os.uname().machine))
+other='linux-amd64' if key!='linux-amd64' else 'darwin-arm64'
+tools={
+ 'files':{'kind':'file','version':'1.0','target':'bin/files','executable':False,'source':{'github':'owner/repo','tag':'v{version}'},'platforms':{key:{'url':'https://file.invalid/f-{version}-arm','sha256':old,'proof':'arm-proof'},other:{'url':'https://file.invalid/f-{version}-amd','sha256':old,'proof':'amd-proof'}}},
+ 'archive':{'kind':'archive','version':'1.0','target':'bin/archive','source':{'github':'owner/repo','tag':'v{version}'},'platforms':{key:{'url':'https://archive.invalid/pkg-{version}.tar.gz','sha256':old,'strip':'pkg-1','manifest':manifest,'manifest_sha256':mf(manifest),'proof':'archive-proof'}}},
+ 'hf':{'kind':'file','version':rev[:12],'target':'bin/hf','executable':False,'source':{'huggingface':'owner/model','revision':rev},'platforms':{key:{'url':'https://hf.invalid/resolve/{revision}/model.bin','sha256':old,'proof':'hf-proof'}}},
+ 'brewtool':{'kind':'brew','version':'1.0'}}
+json.dump({'schema':1,'tools':tools},open(p,'w'))
+PY
+  before="$(shasum -a 256 "$base" | awk '{print $1}')"
+  printf '{"tag_name":"v2.0","assets":[{"name":"f-2.0-arm","digest":null},{"name":"f-2.0-amd","digest":null},{"name":"pkg-2.0.tar.gz","digest":null}]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/tags/v2.0' 200 "$API_RESPONSE"
+  curl_answer 'https://file.invalid/f-2.0-arm' 200 "$BATS_TEST_TMPDIR/arm.bin"; curl_answer 'https://file.invalid/f-2.0-amd' 200 "$BATS_TEST_TMPDIR/amd.bin"; curl_answer 'https://archive.invalid/pkg-2.0.tar.gz' 200 "$BATS_TEST_TMPDIR/pkg-2.0.tar.gz"
+  run _pinned_tool_propose "$base" files 2.0 "$new"; [ "$status" -eq 0 ]; [ "$before" = "$(shasum -a 256 "$base" | awk '{print $1}')" ]
+  python3 - "$new" <<'PY'
+import hashlib,json,sys
+x=json.load(open(sys.argv[1]))['tools']; f=x['files']; assert f['version']=='2.0'; assert len(f['platforms'])==2
+assert {c['sha256'] for c in f['platforms'].values()}=={hashlib.sha256(b'arm-new').hexdigest(),hashlib.sha256(b'amd-new').hexdigest()}
+assert all('proof' not in c for c in f['platforms'].values()); assert x['brewtool']=={'kind':'brew','version':'1.0'}
+PY
+  run _pinned_tool_propose "$base" archive 2.0 "$archivepins"; [ "$status" -eq 0 ]
+  python3 - "$archivepins" <<'PY'
+import hashlib,json,sys
+x=json.load(open(sys.argv[1]))['tools']['archive']['platforms']; c=next(iter(x.values())); assert c['strip']=='pkg-2.0'; assert c['manifest'][0]['sha256']==hashlib.sha256(b'archive').hexdigest(); assert c['manifest_sha256']==hashlib.sha256(json.dumps(c['manifest'],sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()).hexdigest(); assert 'proof' not in c
+PY
+  run _pinned_tool_install "$archivepins" "$SCRATCH" archive; [ "$status" -eq 0 ]; run _pinned_tool_verify "$archivepins" "$SCRATCH" archive; [ "$status" -eq 0 ]
+  local revision='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' hfsha
+  hfsha="$(shasum -a 256 "$BATS_TEST_TMPDIR/model.bin" | awk '{print $1}')"
+  printf '{"sha":"%s"}' "$revision" > "$API_RESPONSE"; curl_answer 'https://huggingface.co/api/models/owner/model' 200 "$API_RESPONSE"
+  printf '[{"path":"model.bin","lfs":{"oid":"%s"}}]' "$hfsha" > "$API_RESPONSE"; curl_answer "https://huggingface.co/api/models/owner/model/tree/$revision?recursive=true" 200 "$API_RESPONSE"
+  curl_answer "https://hf.invalid/resolve/$revision/model.bin" 200 "$BATS_TEST_TMPDIR/model.bin"
+  run _pinned_tool_propose "$base" hf "$revision" "$hfout"; [ "$status" -eq 0 ]
+  python3 - "$hfout" <<'PY'
+import json,sys
+t=json.load(open(sys.argv[1]))['tools']['hf']; assert t['source']['revision']=='b'*40 and t['version']=='b'*12; assert 'proof' not in next(iter(t['platforms'].values()))
+PY
+  [[ "$(cat "$LOG")" == *"https://hf.invalid/resolve/$revision/model.bin"* ]]
+  printf '[]' > "$API_RESPONSE"; curl_answer "https://huggingface.co/api/models/owner/model/tree/$revision?recursive=true" 200 "$API_RESPONSE"
+  run _pinned_tool_propose "$base" hf "$revision" "$BATS_TEST_TMPDIR/hf-missing.json"; [ "$status" -eq 4 ]; [[ "$output" == *"revision ${revision:0:12} has no model.bin"* ]]; [ ! -e "$BATS_TEST_TMPDIR/hf-missing.json" ]
+  : > "$LOG"; run _pinned_tool_propose "$base" brewtool 2.0 "$brewout"; [ "$status" -eq 0 ]; [ ! -s "$LOG" ]
+}
+@test "propose stops when the publisher checksum differs and warns when there is none" {
+  local out="$BATS_TEST_TMPDIR/mismatch.json" digest; digest="$(shasum -a 256 "$FIXTURE" | awk '{print $1}')"
+  printf '{"tag_name":"v2.0","assets":[{"name":"v2.0","digest":"sha256:%064d"}]}' 0 > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/tags/v2.0' 200 "$API_RESPONSE"; curl_answer 'https://example.invalid/v2.0' 200 "$FIXTURE"
+  run _pinned_tool_propose "$PINS" fake 2.0 "$out"; [ "$status" -eq 5 ]; [[ "$output" == *'publisher checksum differs'* ]]; [ ! -e "$out" ]
+  printf '{"tag_name":"v2.0","assets":[{"name":"v2.0","digest":null}]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/tags/v2.0' 200 "$API_RESPONSE"; curl_answer 'https://example.invalid/v2.0' 200 "$FIXTURE"
+  run _pinned_tool_propose "$PINS" fake 2.0 "$out"; [ "$status" -eq 0 ]; [[ "$output" == *'publisher lists no checksum'* ]]; [ -n "$digest" ]
+  printf '{"tag_name":"v2.0","assets":[{"name":"v2.0","digest":"sha256:%s"}]}' "$digest" > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/tags/v2.0' 200 "$API_RESPONSE"
+  run _pinned_tool_propose "$PINS" fake 2.0 "$BATS_TEST_TMPDIR/equal.json"; [ "$status" -eq 0 ]; [[ "$output" != *'publisher lists no checksum'* ]]
+  printf '{"tag_name":"v2.0","assets":[{"name":"v2.0","digest":"sha512:%s"}]}' "$digest" > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/tags/v2.0' 200 "$API_RESPONSE"
+  run _pinned_tool_propose "$PINS" fake 2.0 "$BATS_TEST_TMPDIR/wrong-form.json"; [ "$status" -eq 5 ]; [[ "$output" == *'bad publisher checksum'* ]]
+  local rev; rev="$(printf 'b%.0s' {1..40})"
+  python3 - "$BATS_TEST_TMPDIR/hf-pins.json" <<'PY'
+import json,sys
+key='darwin-arm64'; json.dump({'schema':1,'tools':{'hf':{'version':'a'*12,'kind':'file','target':'bin/hf','executable':False,'source':{'huggingface':'owner/hf','revision':'a'*40},'platforms':{key:{'url':'https://hf.invalid/resolve/{revision}/hf.bin','sha256':'0'*64}}}}},open(sys.argv[1],'w'))
+PY
+  printf '[{"path":"hf.bin","lfs":null}]' > "$API_RESPONSE"; curl_answer "https://huggingface.co/api/models/owner/hf/tree/$rev?recursive=true" 200 "$API_RESPONSE"; curl_answer "https://hf.invalid/resolve/$rev/hf.bin" 200 "$FIXTURE"
+  run _pinned_tool_propose "$BATS_TEST_TMPDIR/hf-pins.json" hf "$rev" "$BATS_TEST_TMPDIR/hf-null.json"; [ "$status" -eq 0 ] || { echo "HF null status=$status output=$output"; return 1; }; [[ "$output" == *'hf darwin-arm64: publisher lists no checksum'* ]] || { echo "$output"; return 1; }
+  printf '[]' > "$API_RESPONSE"; curl_answer "https://huggingface.co/api/models/owner/hf/tree/$rev?recursive=true" 200 "$API_RESPONSE"
+  run _pinned_tool_propose "$BATS_TEST_TMPDIR/hf-pins.json" hf "$rev" "$BATS_TEST_TMPDIR/hf-missing.json"; [ "$status" -eq 4 ]; [[ "$output" == *"revision ${rev:0:12} has no hf.bin"* ]]; [ ! -e "$BATS_TEST_TMPDIR/hf-missing.json" ]
+}
+@test "propose refuses an existing file, the pins file and a link" {
+  printf '{"tag_name":"v2.0","assets":[{"name":"v2.0","digest":null}]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/tags/v2.0' 200 "$API_RESPONSE"; curl_answer 'https://example.invalid/v2.0' 200 "$FIXTURE"
+  local before; before="$(shasum -a 256 "$PINS" | awk '{print $1}')"
+  run _pinned_tool_propose "$PINS" fake 2.0 "$PINS"; [ "$status" -eq 7 ]; [[ "$output" == *'output already exists'* ]]; [ "$before" = "$(shasum -a 256 "$PINS" | awk '{print $1}')" ]
+  touch "$BATS_TEST_TMPDIR/existing"; run _pinned_tool_propose "$PINS" fake 2.0 "$BATS_TEST_TMPDIR/existing"; [ "$status" -eq 7 ]; [[ "$output" == *'output already exists'* ]]
+  ln -s "$BATS_TEST_TMPDIR/existing" "$BATS_TEST_TMPDIR/link"; run _pinned_tool_propose "$PINS" fake 2.0 "$BATS_TEST_TMPDIR/link"; [ "$status" -eq 7 ]; [[ "$output" == *'output already exists'* ]]
+  ln -s "$BATS_TEST_TMPDIR/not-created" "$BATS_TEST_TMPDIR/dangling-link"; run _pinned_tool_propose "$PINS" fake 2.0 "$BATS_TEST_TMPDIR/dangling-link"; [ "$status" -eq 7 ]; [[ "$output" == *'output already exists'* ]]
+  printf '{"tag_name":"vlatest","assets":[{"name":"vlatest","digest":null}]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/tags/vlatest' 200 "$API_RESPONSE"; curl_answer 'https://example.invalid/vlatest' 200 "$FIXTURE"
+  printf '{"tag_name":"vMAIN","assets":[{"name":"vMAIN","digest":null}]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/tags/vMAIN' 200 "$API_RESPONSE"; curl_answer 'https://example.invalid/vMAIN' 200 "$FIXTURE"
+  : > "$LOG"; run _pinned_tool_propose "$PINS" fake latest "$BATS_TEST_TMPDIR/latest.json"; [ "$status" -eq 3 ]; [[ "$output" == *'bad version'* ]]; [ ! -s "$LOG" ]; [ ! -e "$BATS_TEST_TMPDIR/latest.json" ]
+  run _pinned_tool_propose "$PINS" fake MAIN "$BATS_TEST_TMPDIR/main.json"; [ "$status" -eq 3 ]; [[ "$output" == *'bad version'* ]]; [ ! -s "$LOG" ]; [ ! -e "$BATS_TEST_TMPDIR/main.json" ]
+}
+@test "propose refuses an unsafe archive" {
+  local out="$BATS_TEST_TMPDIR/unsafe.json" kind before after
+  before="$(find "$TMPDIR" -maxdepth 1 -name 'pinned-tools-propose-*' -print 2>/dev/null | sort)"
+  for kind in damaged traversal two-top; do
+    python3 - "$FIXTURE" "$kind" <<'PY'
+import io,sys,tarfile
+path,kind=sys.argv[1:]
+if kind=='damaged':
+ open(path,'wb').write(b'not an archive')
+else:
+ with tarfile.open(path,'w:gz') as t:
+  names=['pkg/../escape'] if kind=='traversal' else ['pkg/a','other/b']
+  for name in names:
+   x=tarfile.TarInfo(name); x.size=1; t.addfile(x,io.BytesIO(b'x'))
+PY
+    write_archive_pins '[{"path":"a","type":"file","sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","executable":true}]'
+    printf '{"tag_name":"v2.0","assets":[{"name":"x","digest":null}]}' > "$API_RESPONSE"; curl_answer 'https://api.github.com/repos/owner/repo/releases/tags/v2.0' 200 "$API_RESPONSE"; curl_answer 'https://example.invalid/v2.0' 200 "$FIXTURE"
+    run _pinned_tool_propose "$PINS" fake 2.0 "$out"; [ "$status" -eq 5 ] || { echo "$kind status=$status output=$output"; return 1; }; [ ! -e "$out" ]; [[ "$output" == *'damaged archive'* || "$output" == *'unsafe archive name'* || "$output" == *'archive outside strip folder'* || "$output" == *'more than one top folder'* ]] || { echo "$kind output=$output"; return 1; }
+  done
+  after="$(find "$TMPDIR" -maxdepth 1 -name 'pinned-tools-propose-*' -print 2>/dev/null | sort)"; [ "$before" = "$after" ]
 }
