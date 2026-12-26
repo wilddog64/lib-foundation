@@ -2,6 +2,7 @@
 # shellcheck shell=bash disable=SC2016,SC2030,SC2031
 
 setup() {
+  export COPYFILE_DISABLE=1
   LIB="$BATS_TEST_DIRNAME/../../lib/pinned_tools.sh"
   ARCH_HELPER="$BATS_TEST_DIRNAME/pinned_tools_archives.py"
   # shellcheck source=/dev/null
