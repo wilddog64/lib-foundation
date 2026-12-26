@@ -1,11 +1,11 @@
 # Bug: a pinned_tools test is red on macOS, because `tar` packs `._` files into the test archive
 
-**Status:** OPEN
+**Status:** LANDED — `fc9a5ef` on `release/v0.5.17`, 2026-12-26
+**Fix:** `fc9a5ef`
 **Priority:** P3 (test only)
 **Introduced by:** `f8f07db`
 **Should have been caught by:** offline test
 **Introducing change reviewed:** yes (Neon)
-**Waiting on:** operator decision — since 2026-12-25
 **Prior art:** exact-slug search of `docs/bugs/` and `docs/issues/`: none
 
 ## Symptom
@@ -21,3 +21,9 @@ The test packs its archive with `/usr/bin/tar`. On macOS that program can add a 
 `export COPYFILE_DISABLE=1` in `setup` of that test file. It covers every `tar -czf` there.
 
 **Blocks:** lib-foundation under raptor (step 2 of raptor `docs/plans/lib-foundation-and-its-sync.md`).
+
+## Proof (m4, 2026-12-26)
+
+- Same environment, one test: red without the line, green with it. In an environment with a short `PATH` the old test is green, so a cleaned environment does not show this bug.
+- `/usr/bin/tar` on a file with an extended attribute: `pkg/._a` is in the archive; with `COPYFILE_DISABLE=1` it is not.
+- The complete set `make bats`: 314 green, 0 red.
